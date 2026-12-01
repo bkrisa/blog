@@ -17,6 +17,8 @@
  *
  * Emergency way in (no email needed): php scripts/login_link.php
  */
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/database.php';
 require_once __DIR__ . '/settings.php';
 require_once __DIR__ . '/mailer.php';
 
