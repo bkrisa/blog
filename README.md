@@ -4,13 +4,15 @@ A minimal, self-hosted, open-source blog platform built with PHP and SQLite.
 
 Built by [@bkrisa12](https://x.com/bkrisa12)
 
-No user accounts, no login form, no password database to secure. Publishing is done through a small dashboard that is protected at the network level — by default via Tailscale, so only your own devices can ever reach it.
+No user accounts, no password database to secure. You publish through a small dashboard, and you log in with a one-time link that is emailed to you.
 
 ## Features
 
 - Posts with title, content (WYSIWYG editor with image upload), tags, and a custom URL slug
 - Tags with a many-to-many relationship to posts
-- Settings page in the dashboard - edit your site name, design, navigation and more in the browser, no SSH needed
+- Passwordless dashboard login: a one-time link by email, a 30-day session
+- Newsletter: double opt-in subscribers, full posts by email, queue with retries, sent through Cloudflare Email Service
+- Settings page in the dashboard - edit your site name, design, navigation, newsletter texts and more in the browser, no SSH needed
 - Automatic excerpt generation for previews and meta descriptions
 - Automatic Open Graph / Twitter Card image (first image in the post, falling back to your site logo)
 - Automatic image compression to WebP on upload
@@ -18,21 +20,21 @@ No user accounts, no login form, no password database to secure. Publishing is d
 - RSS 2.0 feed
 - XML sitemap
 - `llms.txt` for AI/LLM crawlers, generated live from your current posts
-- No database server required — everything lives in a single SQLite file
-- No build step, no dependencies to install — plain PHP
+- No database server required - everything lives in a single SQLite file
+- No build step, no dependencies to install - plain PHP
 
 ## Requirements
 
 - PHP 8.1+
 - PHP extensions: `pdo_sqlite`, `mbstring`, `gd` (optional, enables automatic WebP conversion)
 - A web server (Nginx or Apache) with PHP-FPM
-- [Tailscale](https://tailscale.com) installed on your server, if you use the default dashboard protection method (see below)
+- A [Cloudflare](https://www.cloudflare.com) account with your domain's DNS on it, for the login and newsletter emails ([Email Service](https://developers.cloudflare.com/email-service/)). Without it you can still log in with the command-line link (see [Emergency login](#emergency-login)), but the newsletter won't work.
 
 ## Installation
 
 ### 1. Clone the repository
 
-Clone it anywhere on your server — it does **not** need to live inside your existing web root:
+Clone it anywhere on your server - it does **not** need to live inside your existing web root:
 
 ```
 git clone https://github.com/bkrisa/blog.git .
@@ -44,17 +46,18 @@ The repository looks like this:
 /opt/blog/
 ├── app/              <- this is the ONLY folder your web server should ever see
 │   ├── assets/
-│   ├── dashboard/
-│   ├── includes/
+│   ├── dashboard/    <- login.php, logout.php, editor.php, settings.php, subscribers.php, ...
+│   ├── includes/     <- admin_auth.php (login), mailer.php, newsletter*.php, ...
+│   ├── scripts/      <- send_queue.php (cron), login_link.php (emergency login)
 │   ├── tag/
 │   ├── index.php
+│   ├── newsletter.php
 │   ├── post.php
 │   ├── rss.php
 │   ├── sitemap.php
 │   ├── llms.txt.php
 │   └── settings.json
 ├── setup_db.php
-├── tailscale_auth.php
 ├── update.sh
 └── README.md
 ```
@@ -63,17 +66,38 @@ The repository looks like this:
 
 This is the single most important security rule of this project: **your web server's document root (or `alias`) must point at the `app/` subfolder, never at the repository root.** If it points at the repository root, files like `setup_db.php` become publicly downloadable.
 
-See [`nginx.conf.example`](nginx.conf.example) for a working example, both for installing at your domain root (`example.com`) and in a subfolder (`example.com/blog`).
+See [`nginx.conf.example`](nginx.conf.example) for a working example, both for installing at your domain root (`example.com`) and in a subfolder (`example.com/blog`). The blocks for the dashboard and the newsletter are described in [nginx](#nginx) below.
 
 ### 3. Create your `.env` file
 
-Copy `.env.example` to `.env` in the repository root, and set the path to your SQLite database file:
+Copy `.env.example` to `.env` in the repository root and fill it in:
 
 ```
+# database
 DB_PATH=/opt/openblog/data/database.db
+
+# who may log in to the dashboard (comma separated)
+ADMIN_EMAILS=you@example.com
+
+# email (Cloudflare Email Service), used for the login link and the newsletter
+EMAIL_SMTP_HOST=smtp.mx.cloudflare.net
+EMAIL_SMTP_PORT=465
+EMAIL_API_TOKEN=your-api-token
+EMAIL_FROM=no-reply@e.example.com
 ```
 
-The `data/` folder is created automatically on first run if it doesn't exist.
+| Variable | Description |
+|---|---|
+| `DB_PATH` | Path of the SQLite file. The `data/` folder is created automatically on first run. |
+| `ADMIN_EMAILS` | Addresses that can log in to the dashboard. Nobody else can ever get a link. Removing an address logs it out immediately. |
+| `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT` | Cloudflare's SMTP endpoint (implicit TLS, port 465). |
+| `EMAIL_API_TOKEN` | Cloudflare API token with the "Email Sending: Edit" permission. |
+| `EMAIL_FROM` | Sender address on your onboarded sending domain. |
+| `EMAIL_DRIVER` | Optional. `log` writes emails to `EMAIL_LOG_PATH` instead of sending them (local development). |
+| `ADMIN_LOGIN_URL` | Optional. Full URL of the login page. Default: `site.blog_url` + `/dashboard/login`. |
+| `ADMIN_COOKIE_PATH` | Optional. Path the login cookie is limited to. Default: the path of `site.blog_url` (for example `/blog/`). |
+
+Make sure `.env` is never served by the web server and is listed in `.gitignore`.
 
 ### 4. Create your `settings.json`
 
@@ -86,7 +110,7 @@ chown www-data app/settings.json
 
 Replace `www-data` with the user your PHP-FPM pool runs as (check with `ps aux | grep php-fpm`).
 
-You don't need to edit the file by hand: after step 6 you can change everything on the **Settings** page of the dashboard (`/dashboard/settings.php`). Just make sure `site.blog_url` is correct before you open the blog, since every internal link is built from it.
+You don't need to edit the file by hand: after step 7 you can change everything on the **Settings** page of the dashboard. Just make sure `site.blog_url` is correct before you open the blog, since every internal link (and the login link in the email) is built from it.
 
 > `settings.json` is listed in `.gitignore`, so your own settings are never overwritten by `update.sh` or `git pull`. Only `settings.example.json` is tracked in the repository.
 
@@ -98,20 +122,20 @@ Run `setup_db.php` once, from the command line (not through your web server, sin
 php /opt/openblog/setup_db.php
 ```
 
-This creates the SQLite file and the `posts`, `tags`, and `post_tags` tables.
+This creates the SQLite file and the `posts`, `tags`, and `post_tags` tables. The login and newsletter tables are created automatically the first time they are used.
 
-### 6. Set up dashboard access
+### 6. Set up email
 
-By default, the dashboard (`app/dashboard/`) is protected by two layers:
+1. **Cloudflare.** Your domain's DNS must be on Cloudflare. In the Cloudflare dashboard, onboard a sending domain for Email Service. A subdomain (for example `e.example.com`) keeps the reputation of your main domain safe. Cloudflare adds the SPF, DKIM and DMARC records.
+2. **API token.** Create an API token with the "Email Sending: Edit" permission and put it in `.env` (step 3).
 
-1. **Network-level**: your web server only allows requests from Tailscale's IP range (`100.64.0.0/10`) to reach `/dashboard/`.
-2. **Application-level**: `tailscale_auth.php` calls `tailscale whois` to confirm the request genuinely comes from an authenticated Tailscale peer, not just a spoofed source IP.
+### 7. Log in to the dashboard
 
-See [`docs/tailscale-setup.md`](docs/tailscale-setup.md) for the full, step-by-step setup (Tailscale install, MagicDNS, sudoers configuration for the `tailscale whois` call, and the matching Nginx blocks).
+Open `https://example.com/blog/dashboard/login`, type an address from `ADMIN_EMAILS`, and click the link in the email. The link opens a page with a **Log in** button; click it to start your session.
 
-**Don't want to use Tailscale?** The dashboard protection is intentionally isolated in `tailscale_auth.php` — you can replace `verifyTailscaleAccess()` with your own logic (e.g. HTTP Basic Auth via your web server config) without touching any other file.
+See [Dashboard login](#dashboard-login) for how it works and how to log in if email isn't working yet.
 
-### 7. (Optional) Automatic updates
+### 8. (Optional) Automatic updates
 
 If you'd like the blog to automatically pull the latest commits, add a cron job that runs `update.sh`:
 
@@ -123,13 +147,125 @@ crontab -e
 */15 * * * * /opt/openblog/update.sh >> /var/log/openblog-update.log 2>&1
 ```
 
-This does a plain `git pull --ff-only` — it never force-overwrites local changes, and it never touches anything outside the repository folder.
+This does a plain `git pull --ff-only` - it never force-overwrites local changes, and it never touches anything outside the repository folder.
+
+## Dashboard login
+
+There is no password. The dashboard (`app/dashboard/`) is protected by an emailed one-time link and a session cookie.
+
+- Only the addresses in `ADMIN_EMAILS` can log in. Every address gets the same answer on the login page ("check your inbox"), so nobody can find out which address is the admin.
+- The link is valid for 15 minutes and works once. Requesting a new link cancels the old one. Only a hash of the link is stored.
+- Opening the link shows a page with a **Log in** button. The session starts when you click it, not when the link is opened, so email scanners that open links can't use it up.
+- The session lasts 30 days and is renewed while you use the dashboard. The cookie is random, `HttpOnly`, `Secure` on HTTPS and `SameSite=Lax`, and it is only sent to the blog's folder. Only its hash is stored on the server.
+- Limits: 10 link requests per visitor per hour and 5 emails per address per hour.
+- To log out, send a POST to `dashboard/logout`. Add a button to your dashboard header:
+
+  ```html
+  <form method="POST" action="logout" style="display:inline">
+    <button type="submit">Log out</button>
+  </form>
+  ```
+
+### Emergency login
+
+If email isn't set up yet (first install) or isn't working, run this on the server. It prints a one-time link (15 minutes) and needs no email:
+
+```
+php /opt/openblog/app/scripts/login_link.php            # first address in ADMIN_EMAILS
+php /opt/openblog/app/scripts/login_link.php me@example.com
+```
+
+Anybody who can run it already has shell access to your server, so it doesn't weaken anything. With `EMAIL_DRIVER=log` (local development) the emailed link is written to the file set in `EMAIL_LOG_PATH`.
+
+### Protecting your own dashboard scripts
+
+Every dashboard script starts with:
+
+```php
+require_once __DIR__ . '/../includes/admin_auth.php';
+requireLogin();
+requireSameOrigin();   // only for scripts that change data (POST)
+```
+
+`requireLogin()` sends page requests to the login page and answers everything else (fetch, upload, POST) with `401`. If you add your own dashboard scripts, do the same, and put them inside `app/dashboard/`.
+
+### Optional: an extra layer
+
+If you want a second lock in front of the login, restrict the dashboard location in nginx to your own addresses (an `allow x.x.x.x; deny all;` pair), or put it behind [Tailscale](https://tailscale.com) or Cloudflare Access. The app doesn't need any of these.
+
+## nginx
+
+The dashboard and the newsletter endpoint have their own routes. Inside your blog `location ^~ /blog/ { ... }` block (adjust the paths to your install). Put these before any generic regex locations:
+
+```nginx
+# Newsletter (subscribe, confirm, unsubscribe)
+location = /blog/newsletter {
+  limit_req zone=general burst=10 nodelay;
+  fastcgi_pass unix:/run/php/your-pool.sock;
+  include fastcgi_params;
+  fastcgi_param SCRIPT_FILENAME /path/to/blog/app/newsletter.php;
+}
+location = /blog/newsletter/ { return 301 /blog/newsletter$is_args$args; }
+location = /blog/newsletter.php { return 301 /blog/newsletter$is_args$args; }
+
+# Dashboard login page: its own, stricter limit
+location = /blog/dashboard/login {
+  limit_req zone=login burst=5 nodelay;
+  fastcgi_pass unix:/run/php/your-pool.sock;
+  include fastcgi_params;
+  fastcgi_param SCRIPT_FILENAME /path/to/blog/app/dashboard/login.php;
+}
+
+location = /blog/dashboard { return 301 /blog/dashboard/; }
+
+location = /blog/dashboard/ {
+  limit_req zone=general burst=20 nodelay;
+  fastcgi_pass unix:/run/php/your-pool.sock;
+  include fastcgi_params;
+  fastcgi_param SCRIPT_FILENAME /path/to/blog/app/dashboard/index.php;
+}
+
+# All other dashboard scripts, with and without .php
+location ^~ /blog/dashboard/ {
+  limit_req zone=general burst=20 nodelay;
+
+  # The editor loads TinyMCE from cdnjs. add_header is not inherited when a block
+  # defines its own, so repeat your other security headers here too.
+  add_header X-Frame-Options "SAMEORIGIN" always;
+  add_header X-Content-Type-Options "nosniff" always;
+  add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+  add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+  add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; img-src 'self' data: https: blob:; font-src 'self' data: https://cdnjs.cloudflare.com; object-src 'none'; connect-src 'self'; worker-src 'self' blob:; frame-src 'self'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests;" always;
+
+  location ~ ^/blog/dashboard/(?<dscript>[a-zA-Z0-9_-]+)(\.php)?$ {
+    fastcgi_pass unix:/run/php/your-pool.sock;
+    include fastcgi_params;
+    fastcgi_param SCRIPT_FILENAME /path/to/blog/app/dashboard/$dscript.php;
+  }
+
+  return 404;   # anything else in the folder is not served
+}
+```
+
+Define the rate-limit zones once in the `http` context, for example:
+
+```nginx
+limit_req_zone $binary_remote_addr zone=general:10m rate=30r/s;
+limit_req_zone $binary_remote_addr zone=login:10m rate=30r/m;
+```
+
+Notes:
+
+- The exact (`=`) routes are needed because a generic `^/blog/([a-zA-Z0-9-]+)/?$` rule would otherwise send `/blog/newsletter` to the post page. The `^~` prefix on the dashboard keeps other regex locations (for example a `deny` rule for `.php`) from catching it.
+- If your site is behind Cloudflare, configure the `real_ip` module (`CF-Connecting-IP`) so the rate limits count visitors, not Cloudflare's servers. The login rate limit inside the app uses `CF-Connecting-IP` as well, so only let nginx accept web traffic from Cloudflare if your origin is reachable directly.
+- Add the slug `newsletter` (and `dashboard`) to the reserved slugs in `save_post.php`, so no post can take that URL.
+- Keep `includes/`, `data/`, `scripts/` and files such as `.env`, `*.db` and `*.json` blocked from the web.
 
 ## Settings
 
 All site settings live in one file, `app/settings.json`. You can change them in two ways:
 
-- **From the dashboard (recommended):** open `/dashboard/settings.php` (the **Settings** link on the dashboard), change what you need and click **Save settings**. The changes are written straight back to `settings.json`.
+- **From the dashboard (recommended):** open the **Settings** page (`/dashboard/settings`), change what you need and click **Save settings**. The changes are written straight back to `settings.json`.
 - **By hand:** edit `app/settings.json` over SSH. Both ways work, and they always edit the same file.
 
 The settings page validates everything before saving: URLs must be `http(s)` addresses (navigation links may also be `/paths` or `mailto:`), colors must be hex values like `#188ddb`, and the font may only contain letters, numbers, spaces, commas and hyphens. If something is invalid, nothing is saved and the form tells you what to fix. Keys the form doesn't know about are kept untouched.
@@ -174,23 +310,35 @@ Each save is written atomically, and the previous version is kept as `settings.j
   "social_links": [
     { "platform": "X", "url": "https://x.com/yourhandle" },
     { "platform": "github", "url": "https://github.com/yourhandle" }
-  ]
+  ],
+  "newsletter": {
+    "enabled": true,
+    "from_name": "Your blog's name",
+    "reply_to": "you@example.com",
+    "form_text": "Get new posts in your inbox.",
+    "form_button": "Subscribe",
+    "form_note": "No spam. Unsubscribe anytime.",
+    "intro": "Hi!\nHere is the new post:",
+    "outro": "Thanks for reading.",
+    "delay_minutes": 10
+  }
 }
 ```
 
 | Field                                | Description                                                                                                                                                                                                                              |
 |--------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `site.name`                          | The name of your blog, used in the page title and RSS feed.                                                                                                                                                                              |
+| `site.name`                          | The name of your blog, used in the page title, the RSS feed and the emails.                                                                                                                                                              |
 | `site.base_url`                      | The root URL of your main website (used for reference).                                                                                                                                                                                  |
-| `site.blog_url`                      | **The exact, full URL where this blog is installed.** This is the single source of truth for every internal link and asset path the blog generates — get this one right, and root-domain vs. subfolder installs both work automatically. |
+| `site.blog_url`                      | **The exact, full URL where this blog is installed.** This is the single source of truth for every internal link and asset path the blog generates, including the links in emails. Get this one right, and root-domain vs. subfolder installs both work automatically. |
 | `site.logo`                          | Full URL to your logo/favicon image.                                                                                                                                                                                                     |
 | `site.author_img`                    | Full URL to an author photo (used in the author bio, if your theme displays one).                                                                                                                                                        |
 | `site.twitter_handle`                | Your X/Twitter handle, without the `@`, used for Twitter Card meta tags.                                                                                                                                                                 |
-| `author.name` / `author.description` | Shown in the author bio under each post. HTML is allowed in the description (e.g. a link), but it is sanitized — only `<a>` tags survive, and `javascript:` links and inline event handlers are stripped.                                |
-| `design.colors` / `design.fonts`     | Basic theming — these become CSS custom properties.                                                                                                                                                                                      |
+| `author.name` / `author.description` | Shown in the author bio under each post. HTML is allowed in the description (e.g. a link), but it is sanitized - only `<a>` tags survive, and `javascript:` links and inline event handlers are stripped.                                |
+| `design.colors` / `design.fonts`     | Basic theming - these become CSS custom properties. The main color is also used for links in the newsletter emails.                                                                                                                      |
 | `head`                               | Optional list of raw HTML snippets added to the `<head>` of every page (e.g. an analytics script). Each entry is an object with an `html` key. Only add code you trust.                                                                  |
 | `navigation`                         | The links shown in the site header.                                                                                                                                                                                                      |
 | `social_links`                       | Shown in the footer, and used to populate the `twitter:site` meta tag when a `platform: "X"` entry is present.                                                                                                                           |
+| `newsletter`                         | Optional. Edited on the Settings page, see [Newsletter](#newsletter). Empty texts fall back to sensible defaults.                                                                                                                        |
 
 ### File permissions
 
@@ -201,52 +349,50 @@ For the settings page to save, the web server user (usually `www-data`) must be 
 
 If the file isn't writable, the settings page shows an error instead of failing silently.
 
+The SQLite file and its `data/` folder must be writable for the PHP-FPM user too: logins, sessions and newsletter data are stored there.
+
 ## Newsletter
 
 OpenBlog can email new posts to subscribers. Readers subscribe with their email address, confirm it (double opt-in), and get the full post by email when you publish it. Sending goes through [Cloudflare Email Service](https://developers.cloudflare.com/email-service/), so there is nothing else to install.
 
 ### How it works
 
-- A small form (`includes/subscribe_form.php`) collects the address. A confirmation email follows, nobody is subscribed before clicking the button in it.
+- A small form (`includes/subscribe_form.php`) collects the address and shows a thank-you message in place, without leaving the page.
+- A confirmation email follows. Nobody is subscribed before clicking the button in it. The click confirms right away and shows a "You're on the list." page.
 - When you publish a post, tick the envelope icon in the editor to email it to your subscribers. Nothing is sent unless you tick it, drafts are never sent, and editing a post later does not send it again.
-- Emails are queued and sent by a cron job (`scripts/send_queue.php`) in small batches, with a few minutes of delay so you can still fix a typo.
+- Emails are queued and sent by a cron job (`scripts/send_queue.php`) in small batches, with a few minutes of delay so you can still fix a typo. Temporary errors are retried, permanent ones are marked as failed.
+- The email is the full post (images and links included) in a minimal layout, with a short greeting before and after it that you write on the Settings page.
 - Every email has an unsubscribe link and the `List-Unsubscribe` headers (Gmail and Yahoo show their own "Unsubscribe" button).
-- The dashboard page `dashboard/subscribers.php` lists subscribers, lets you delete them, export a CSV, and shows what was sent and what failed.
+- The dashboard page `dashboard/subscribers.php` lists subscribers, lets you delete them, export a CSV, retry failed emails, and shows what was sent. The editor and the Settings page have a **test email** button to see how an email looks in your inbox.
 
 ### Setup
 
-1. **Cloudflare.** Your domain's DNS must be on Cloudflare. In the Cloudflare dashboard, onboard a sending domain for Email Service. A subdomain (for example `e.example.com`) keeps the reputation of your main domain safe. Cloudflare adds the SPF, DKIM and DMARC records.
-2. **API token.** Create an API token with the "Email Sending: Edit" permission.
-3. **`.env`:**
+1. Set up email as described in [step 6](#6-set-up-email) and fill in the `EMAIL_*` values in `.env`.
+2. **nginx.** Add the `/blog/newsletter` route from the [nginx](#nginx) section.
+3. **Cron** (every minute, as the user that owns the database):
    ```
-   EMAIL_SMTP_HOST=smtp.mx.cloudflare.net
-   EMAIL_SMTP_PORT=465
-   EMAIL_API_TOKEN=your-api-token
-   EMAIL_FROM=no-reply@e.example.com
+   * * * * * php /path/to/blog/app/scripts/send_queue.php >> /path/to/blog/data/queue.log 2>&1
    ```
-   Make sure `.env` is not served by the web server and is in `.gitignore`. For local development set `EMAIL_DRIVER=log`: emails are written to a file (`EMAIL_LOG_PATH`) instead of being sent.
-4. **nginx.** Route `/blog/newsletter` to `app/newsletter.php` (same way as `search`).
-5. **Cron** (every minute):
-   ```
-   * * * * * php /path/to/blog/app/scripts/send_queue.php >> /var/log/openblog-newsletter.log 2>&1
-   ```
-6. **Settings page, "Newsletter":** sender name, Reply-To address (a real mailbox: replies are the best signal for inbox delivery), the form texts, and a short greeting and closing for the emails.
-7. Put the form where you want it: `require __DIR__ . '/includes/subscribe_form.php';`
+   Without it the emails stay in the queue as "waiting". To send them at once, run the same command by hand.
+4. **Settings page, "Newsletter":** sender name, Reply-To address (a real mailbox: replies are the best signal for inbox delivery), the form texts, the delay, and a short greeting and closing for the emails.
+5. Put the form where you want it: `require __DIR__ . '/includes/subscribe_form.php';`
 
 ### Good to know
 
 - Readers' email addresses are personal data. You are the controller: link a short privacy notice near the form, and delete a subscriber from the dashboard when asked.
 - Sending limits and prices are Cloudflare's. A new account starts with a conservative daily limit; the queue simply continues the next day.
 - Bounced addresses are switched off automatically, and one person can only request a few confirmation emails per hour.
+- New senders often land in Gmail's Promotions tab at first. Move a message to Primary once, reply to it, and set a real `Reply-To`: these are the strongest signals. A short, personal greeting and few links help too.
 
 ## Security notes
 
-- Never point your web server's document root at the repository root — only at `app/`. This keeps `setup_db.php`, `.env`, and this README itself out of reach from the outside.
+- Never point your web server's document root at the repository root - only at `app/`. This keeps `setup_db.php`, `.env`, and this README itself out of reach from the outside.
 - The `data/` folder (your SQLite database) should also live outside `app/` wherever possible, so it's never directly downloadable even by mistake.
-- The dashboard has no login form by design — it relies entirely on network-level access control. Make sure that layer is actually configured before you consider the dashboard "protected".
-- Because there is no login session, the dashboard protects against cross-site request forgery (CSRF) by checking the browser's `Sec-Fetch-Site` / `Origin` headers (see `app/includes/same_origin.php`). Every dashboard script that changes data (`save_post.php`, `delete_post.php`, `upload.php`, `settings.php`) must call `requireSameOrigin()` right after `verifyTailscaleAccess()`. If you add your own dashboard scripts, do the same.
-- Anyone who can reach the dashboard can change your settings, including the `head` snippets, which are inserted as raw HTML into every page. Treat access to your tailnet accordingly: don't share your devices with people you don't trust, and consider restricting access with Tailscale ACLs.
-- `settings.json` (and `settings.json.bak`) sit inside `app/`, so your web server can serve them like any other file. Never store secrets such as API keys or passwords in them, and consider blocking them in your web server config.
+- The dashboard is reachable from the internet and protected by the login. **Whoever can read the mailbox of an address in `ADMIN_EMAILS` can log in**, so protect that mailbox with two-factor authentication. Keep `ADMIN_EMAILS` short.
+- Every dashboard script must call `requireLogin()` first, and the ones that change data must also call `requireSameOrigin()`. It protects against cross-site request forgery (CSRF) by checking the browser's `Sec-Fetch-Site` / `Origin` headers (see `app/includes/same_origin.php`), on top of the `SameSite` cookie. This includes `save_post.php`, `delete_post.php`, `upload.php`, `settings.php` and your own scripts.
+- Login links and sessions are stored only as hashes, links are single use, and visitor addresses are only kept as salted hashes. The link is in the URL, so it appears in the web server's access log. It's useless after the first use or after 15 minutes.
+- Anyone who gets into the dashboard can change your settings, including the `head` snippets, which are inserted as raw HTML into every page. Treat access to your admin mailbox accordingly.
+- `settings.json` (and `settings.json.bak`) sit inside `app/`, so your web server can serve them like any other file. Never store secrets such as API keys or passwords in them, and block them in your web server config. Secrets belong in `.env`, which lives outside `app/`.
 
 ## License
 
