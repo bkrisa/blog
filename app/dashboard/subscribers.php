@@ -5,8 +5,8 @@ require_once __DIR__ . '/../includes/database.php';
 require_once __DIR__ . '/../includes/settings.php';
 require_once __DIR__ . '/../includes/same_origin.php';
 require_once __DIR__ . '/../includes/newsletter.php';
-require_once __DIR__ . '/../../tailscale_auth.php';
-verifyTailscaleAccess();
+require_once __DIR__ . '/../includes/admin_auth.php';
+requireLogin();
 
 $db = new Database();
 newsletterEnsureSchema($db);

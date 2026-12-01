@@ -5,8 +5,8 @@ require_once __DIR__ . '/../includes/database.php';
 require_once __DIR__ . '/../includes/settings.php';
 require_once __DIR__ . '/../includes/same_origin.php';
 require_once __DIR__ . '/../includes/newsletter_email.php';
-require_once __DIR__ . '/../../tailscale_auth.php';
-verifyTailscaleAccess();
+require_once __DIR__ . '/../includes/admin_auth.php';
+requireLogin();
 requireSameOrigin();
 
 header('Content-Type: application/json');

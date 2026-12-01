@@ -4,8 +4,8 @@ require_once __DIR__ . '/../includes/database.php';
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/same_origin.php';
 require_once __DIR__ . '/../includes/search.php';
-require_once __DIR__ . '/../../tailscale_auth.php';
-verifyTailscaleAccess();
+require_once __DIR__ . '/../includes/admin_auth.php';
+requireLogin();
 requireSameOrigin();
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
