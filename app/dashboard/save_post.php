@@ -5,6 +5,7 @@ require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/same_origin.php';
 require_once __DIR__ . '/../includes/search.php';
 require_once __DIR__ . '/../includes/admin_auth.php';
+require_once __DIR__ . '/../includes/routes.php';
 requireLogin();
 requireSameOrigin();
 
@@ -56,7 +57,7 @@ if ($postId) {
 
   $isEdit = true;
 }
-$reserved = ['search', 'tag', 'rss', 'dashboard', 'includes', 'assets', 'llms'];
+$reserved = reservedSlugs();
 $slug = $baseSlug;
 $counter = 2;
 $checkStmt = $isEdit
