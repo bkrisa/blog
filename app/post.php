@@ -12,8 +12,7 @@ $db = new Database();
 $slug = $_GET['slug'] ?? '';
 
 if ($slug === '') {
-  http_response_code(404);
-  die('Post not found.');
+  openblogNotFound();
 }
 
 $stmt = $db->prepare("SELECT * FROM posts WHERE slug = ? AND status = 'published'");
@@ -21,8 +20,7 @@ $stmt->execute([$slug]);
 $post = $stmt->fetch(PDO::FETCH_ASSOC);
 
 if (!$post) {
-  http_response_code(404);
-  die('Post not found.');
+  openblogNotFound();
 }
 
 $tagStmt = $db->prepare("
@@ -79,7 +77,7 @@ $firstImage = getFirstImage($post['content']);
 
 $page_image = $firstImage
   ? toAbsoluteUrl($firstImage)
-  : toAbsoluteUrl($root_path . 'assets/img/' . $settings['site']['logo']);
+  : toAbsoluteUrl($settings['site']['logo'] ?? '');
 
 $page_title = $post['title'];
 $page_description = $post['excerpt'] ?? '';

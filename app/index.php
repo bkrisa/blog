@@ -1,61 +1,47 @@
 <?php
+/**
+ * Front controller: every page of the blog starts here.
+ * The web server only has to send requests for files that don't exist to this script.
+ */
+
 require_once __DIR__ . '/includes/config.php';
-require_once __DIR__ . '/includes/database.php';
 require_once __DIR__ . '/includes/settings.php';
 require_once __DIR__ . '/includes/functions.php';
-require_once __DIR__ . '/includes/schema.php';
+require_once __DIR__ . '/includes/routes.php';
 
-$settings = loadSettings();
-$db = new Database();
+// PHP's built-in server (local development): deliver real static files itself
+if (PHP_SAPI === 'cli-server') {
+  $devPath = rawurldecode((string)parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH));
+  $devBase = openblogBasePath();
+  if ($devBase !== '' && strncmp($devPath, $devBase . '/', strlen($devBase) + 1) === 0) {
+    $devPath = substr($devPath, strlen($devBase));
+  }
+  if ($devPath !== '/' && is_file(__DIR__ . $devPath)
+      && !preg_match('/\.(php|json|bak|db|sqlite3?|sql|env|log|md|ini|ya?ml|sh)$/i', $devPath)
+      && strpos($devPath, '..') === false) {
+    $devTypes = ['css' => 'text/css', 'js' => 'application/javascript', 'svg' => 'image/svg+xml', 'png' => 'image/png',
+                 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'gif' => 'image/gif', 'webp' => 'image/webp', 'ico' => 'image/x-icon'];
+    $devExt = strtolower(pathinfo($devPath, PATHINFO_EXTENSION));
+    header('Content-Type: ' . ($devTypes[$devExt] ?? 'application/octet-stream'));
+    readfile(__DIR__ . $devPath);
+    exit;
+  }
+}
 
-$stmt = $db->prepare("
-  SELECT id, title, slug, excerpt, content, created_at
-  FROM posts
-  WHERE status = 'published'
-  ORDER BY created_at DESC
-");
-$stmt->execute();
-$posts = $stmt->fetchAll(PDO::FETCH_ASSOC);
+$route = openblogResolve($_SERVER['REQUEST_URI'] ?? '/');
 
-// schema
-$schema = generate_blog_index_schema($settings, $posts);
+if ($route['type'] === 'redirect') {
+  header('Location: ' . $route['to'], true, $route['code']);
+  exit;
+}
+if ($route['type'] === 'notfound') {
+  openblogNotFound();
+}
 
-$page_title = $settings['site']['name'];
-$page_description = $settings['author']['description'];
-$page_url = $settings['site']['blog_url'];
+foreach ($route['get'] as $key => $value) {
+  $_GET[$key] = $value;
+}
+$is_dashboard_page = $route['dashboard'];
+$root_path = getRootPath();
 
-require_once __DIR__ . '/includes/header.php';
-?>
-
-<div class="post-list">
-  <?php if (empty($posts)): ?>
-    <p>There are no published posts yet.</p>
-  <?php endif; ?>
-
-  <?php foreach ($posts as $post): ?>
-    <?php $thumbnail = getFirstImage($post['content']); ?>
-    <article class="post-preview">
-      <?php if ($thumbnail): ?>
-        <a class="post-thumbnail-link" href="<?php echo htmlspecialchars($root_path . $post['slug']); ?>">
-          <img src="<?php echo htmlspecialchars($thumbnail); ?>" alt="<?php echo htmlspecialchars($post['title']); ?>" 
-          class="post-thumbnail" loading="lazy">
-        </a>
-      <?php endif; ?>
-      <div>
-        <time datetime="<?php echo htmlspecialchars($post['created_at']); ?>">
-          <?php echo htmlspecialchars(date('F d, Y', strtotime($post['created_at']))); ?>
-        </time>
-        <h2>
-          <a href="<?php echo htmlspecialchars($root_path . $post['slug']); ?>">
-            <?php echo htmlspecialchars($post['title']); ?>
-          </a>
-        </h2>
-        <?php if (!empty($post['excerpt'])): ?>
-          <p class="post-excerpt"><?php echo htmlspecialchars($post['excerpt']); ?></p>
-        <?php endif; ?>
-      </div>
-    </article>
-  <?php endforeach; ?>
-</div>
-
-<?php require_once __DIR__ . '/includes/footer.php'; ?>
+require $route['file'];

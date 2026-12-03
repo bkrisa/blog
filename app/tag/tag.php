@@ -4,6 +4,7 @@ require_once __DIR__ . '/../includes/database.php';
 require_once __DIR__ . '/../includes/settings.php';
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/schema.php';
+require_once __DIR__ . '/../includes/routes.php';
 
 $settings = loadSettings();
 $db = new Database();
@@ -17,6 +18,10 @@ $stmt = $db->prepare("
 ");
 $stmt->execute(['slug' => $slug]);
 $tag = $stmt->fetch(PDO::FETCH_ASSOC);
+
+if (!$tag) {
+  openblogNotFound();
+}
 
 $stmt = $db->prepare("
   SELECT
@@ -41,7 +46,7 @@ $schema = generate_blog_tag_schema($settings, $tag, $posts);
 
 $page_title = $tag['title'] . ' - ' . $settings['site']['name'];
 $page_description = 'Posts tagged ' . $tag['title'];
-$page_url = rtrim($settings['site']['blog_url'], '/') . '/' . $tag['slug'];
+$page_url = rtrim($settings['site']['blog_url'], '/') . '/tag/' . $tag['slug'];
 
 require_once __DIR__ . '/../includes/header.php';
 ?>
@@ -51,9 +56,7 @@ require_once __DIR__ . '/../includes/header.php';
     <p>There are no published posts yet.</p>
   <?php endif; ?>
 
-  <?php if ($tag): ?>
-    <h1><?php echo htmlspecialchars($tag['title']); ?></h1>
-  <?php endif; ?>
+  <h1><?php echo htmlspecialchars($tag['title']); ?></h1>
 
   <?php foreach ($posts as $post): ?>
     <?php $thumbnail = getFirstImage($post['content']); ?>

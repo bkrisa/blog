@@ -1,9 +1,4 @@
 <?php
-// Start session if not already started
-if (session_status() === PHP_SESSION_NONE) {
-  session_start();
-}
-
 // Load settings from JSON file
 require_once __DIR__ . '/settings.php';
 $settings = loadSettings();
@@ -29,9 +24,10 @@ function getSafeDescription(string $rawDesc): string {
 // Load schema functions
 require_once __DIR__ . '/schema.php';
 
-// Check if the current page is a dashboard page
-$uri = $_SERVER['REQUEST_URI'];
-$is_dashboard_page = (strpos($uri, '/dashboard/') !== false);
+// Check if the current page is a dashboard page (the router sets this; fall back to the URL)
+if (!isset($is_dashboard_page)) {
+  $is_dashboard_page = (strpos($_SERVER['REQUEST_URI'] ?? '', '/dashboard/') !== false);
+}
 
 // Security constant definition
 if (!defined('SECURE_ACCESS')) {
@@ -47,40 +43,49 @@ if (!defined('SECURE_ACCESS')) {
   <meta http-equiv="X-UA-Compatible" content="ie=edge">
 
   <title><?php echo htmlspecialchars($page_title); ?></title>
-  <meta name="description" content="<?php echo htmlspecialchars($page_description); ?>">
 
-  <?php if(!$is_dashboard_page): ?>
+  <?php if (!$is_dashboard_page): ?>
+    <meta name="description" content="<?php echo htmlspecialchars($page_description); ?>">
     <meta name="robots" content="index, follow">
     <?php
       // Determine the Open Graph image to use
-      $ogImage = isset($page_image) ? $page_image : toAbsoluteUrl($settings['site']['logo']);
+      $ogImage = isset($page_image) ? $page_image : toAbsoluteUrl($settings['site']['logo'] ?? '');
+      $twitterHandle = $settings['site']['twitter_handle'] ?? '';
     ?>
+
+    <meta property="og:title" content="<?php echo htmlspecialchars($page_title); ?>">
+    <meta property="og:description" content="<?php echo htmlspecialchars($page_description); ?>">
+    <meta property="og:url" content="<?php echo htmlspecialchars($page_url); ?>">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="<?php echo htmlspecialchars($settings['site']['name']); ?>">
+    <meta property="og:image" content="<?php echo htmlspecialchars($ogImage); ?>">
+
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:site" content="@<?php echo htmlspecialchars($twitterHandle); ?>">
+    <meta name="twitter:creator" content="@<?php echo htmlspecialchars($twitterHandle); ?>">
+    <meta name="twitter:title" content="<?php echo htmlspecialchars($page_title); ?>">
+    <meta name="twitter:description" content="<?php echo htmlspecialchars($page_description); ?>">
+    <meta name="twitter:image" content="<?php echo htmlspecialchars($ogImage); ?>">
+    <meta name="twitter:image:alt" content="<?php echo htmlspecialchars($settings['site']['name']); ?>">
+    <meta name="twitter:image:src" content="<?php echo htmlspecialchars($ogImage); ?>">
+    <meta name="twitter:widgets:csp" content="on">
+
+    <link rel="canonical" href="<?php echo htmlspecialchars($page_url); ?>" />
+    <link rel="alternate" type="application/rss+xml" title="<?php echo htmlspecialchars($settings['site']['name']); ?>" href="<?php echo htmlspecialchars(rtrim($settings['site']['blog_url'], '/')); ?>/rss">
+
+    <!-- Load additional head items from settings -->
+    <?php foreach (($settings['head'] ?? []) as $head_item): ?>
+      <?php echo $head_item['html']; ?>
+    <?php endforeach; ?>
+
+    <!-- Schema.org -->
+    <?php if (isset($schema)) echo $schema; ?>
   <?php else: ?>
     <!-- dashboard -->
     <meta name="robots" content="noindex, nofollow">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/tinymce/6.8.2/tinymce.min.js"></script>
     <link rel="stylesheet" href="<?php echo htmlspecialchars($root_path); ?>assets/css/dashboard.css">
   <?php endif; ?>
-
-  <meta property="og:title" content="<?php echo htmlspecialchars($page_title); ?>">
-  <meta property="og:description" content="<?php echo htmlspecialchars($page_description); ?>">
-  <meta property="og:url" content="<?php echo htmlspecialchars($page_url); ?>">
-  <meta property="og:type" content="website">
-  <meta property="og:site_name" content="<?php echo htmlspecialchars($settings['site']['name']); ?>">
-  <meta property="og:image" content="<?php echo htmlspecialchars($ogImage); ?>">
-
-  <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:site" content="@<?php echo htmlspecialchars($settings['site']['twitter_handle']); ?>">
-  <meta name="twitter:creator" content="@<?php echo htmlspecialchars($settings['site']['twitter_handle']); ?>">
-  <meta name="twitter:title" content="<?php echo htmlspecialchars($page_title); ?>">
-  <meta name="twitter:description" content="<?php echo htmlspecialchars($page_description); ?>">
-  <meta name="twitter:image" content="<?php echo htmlspecialchars($ogImage); ?>">
-  <meta name="twitter:image:alt" content="<?php echo htmlspecialchars($settings['site']['name']); ?>">
-  <meta name="twitter:image:src" content="<?php echo htmlspecialchars($ogImage); ?>">
-  <meta name="twitter:widgets:csp" content="on">
-
-  <link rel="canonical" href="<?php echo htmlspecialchars($page_url); ?>" />
-  <link rel="alternate" type="application/rss+xml" title="<?php echo htmlspecialchars($settings['site']['name']); ?>" href="<?php echo htmlspecialchars(rtrim($settings['site']['blog_url'], '/')); ?>/rss">
 
   <!-- favicon -->
   <?php if (!empty($settings['site']['logo'])): ?>
@@ -89,11 +94,6 @@ if (!defined('SECURE_ACCESS')) {
 
   <!-- script -->
   <script src="<?php echo htmlspecialchars($root_path); ?>assets/js/main.js" defer></script>
-
-  <!-- Load additional head items from settings -->
-  <?php foreach ($settings['head'] as $head_item): ?>
-    <?php echo $head_item['html']; ?>
-  <?php endforeach; ?>
 
   <!-- styles -->
   <link rel="stylesheet" href="<?php echo htmlspecialchars($root_path); ?>assets/css/blog.css">
@@ -106,9 +106,6 @@ if (!defined('SECURE_ACCESS')) {
       --font: <?php echo htmlspecialchars($settings['design']['fonts']['primary']) ?>;
     }
   </style>
-
-  <!-- Schema.org -->
-  <?php if (isset($schema)) echo $schema; ?>
 </head>
 
 <body class="">
@@ -131,7 +128,7 @@ if (!defined('SECURE_ACCESS')) {
 
       <nav class="nav">
         <ul>
-          <?php foreach ($settings['navigation'] as $item): ?>
+          <?php foreach (($settings['navigation'] ?? []) as $item): ?>
             <li>
               <a href="<?php echo htmlspecialchars($item['url']); ?>">
                 <?php echo htmlspecialchars($item['label']); ?>
@@ -147,13 +144,18 @@ if (!defined('SECURE_ACCESS')) {
       <nav>
         <ul>
           <li>
-            <a href="/blog/dashboard/">Dashboard</a>
+            <a href="<?php echo htmlspecialchars($root_path); ?>dashboard/">Dashboard</a>
           </li>
           <li>
-            <a href="/blog/dashboard/subscribers.php">Newsletter</a>
+            <a href="<?php echo htmlspecialchars($root_path); ?>dashboard/subscribers">Newsletter</a>
           </li>
           <li>
-            <a href="/blog/dashboard/settings.php">Settings</a>
+            <a href="<?php echo htmlspecialchars($root_path); ?>dashboard/settings">Settings</a>
+          </li>
+          <li>
+            <form method="POST" action="<?php echo htmlspecialchars($root_path); ?>dashboard/logout" style="display:inline">
+              <button type="submit" style="background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;">Log out</button>
+            </form>
           </li>
         </ul>
       </nav>
