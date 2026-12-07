@@ -27,7 +27,7 @@ No user accounts, no password database to secure. You publish through a small da
 
 - PHP 8.1+
 - PHP extensions: `pdo_sqlite`, `mbstring`, `gd` (optional, enables automatic WebP conversion)
-- A web server (Nginx or Apache) with PHP-FPM
+- A web server with PHP: Apache or LiteSpeed (works out of the box with the included `.htaccess`), nginx or Caddy (a few lines of config, see [Web server setup](#web-server-setup))
 - A [Cloudflare](https://www.cloudflare.com) account with your domain's DNS on it, for the login and newsletter emails ([Email Service](https://developers.cloudflare.com/email-service/)). Without it you can still log in with the command-line link (see [Emergency login](#emergency-login)), but the newsletter won't work.
 
 ## Installation
@@ -47,10 +47,12 @@ The repository looks like this:
 ├── app/              <- this is the ONLY folder your web server should ever see
 │   ├── assets/
 │   ├── dashboard/    <- login.php, logout.php, editor.php, settings.php, subscribers.php, ...
-│   ├── includes/     <- admin_auth.php (login), mailer.php, newsletter*.php, ...
+│   ├── includes/     <- routes.php (URL routing), admin_auth.php (login), mailer.php, newsletter*.php, ...
 │   ├── scripts/      <- send_queue.php (cron), login_link.php (emergency login)
 │   ├── tag/
-│   ├── index.php
+│   ├── .htaccess     <- routing for Apache / LiteSpeed
+│   ├── index.php     <- front controller: every page request starts here
+│   ├── home.php      <- the post list
 │   ├── newsletter.php
 │   ├── post.php
 │   ├── rss.php
@@ -66,7 +68,7 @@ The repository looks like this:
 
 This is the single most important security rule of this project: **your web server's document root (or `alias`) must point at the `app/` subfolder, never at the repository root.** If it points at the repository root, files like `setup_db.php` become publicly downloadable.
 
-See [`nginx.conf.example`](nginx.conf.example) for a working example, both for installing at your domain root (`example.com`) and in a subfolder (`example.com/blog`). The blocks for the dashboard and the newsletter are described in [nginx](#nginx) below.
+Every page request is handled by `app/index.php` (a front controller), so the web server only needs one rule: "run `index.php` unless the file is a real static file". Apache and LiteSpeed already have it in `app/.htaccess`. For nginx and Caddy see [Web server setup](#web-server-setup) and [`nginx.conf.example`](nginx.conf.example), which covers installing at your domain root (`example.com`) and in a subfolder (`example.com/blog`).
 
 ### 3. Create your `.env` file
 
@@ -193,73 +195,68 @@ requireSameOrigin();   // only for scripts that change data (POST)
 
 If you want a second lock in front of the login, restrict the dashboard location in nginx to your own addresses (an `allow x.x.x.x; deny all;` pair), or put it behind [Tailscale](https://tailscale.com) or Cloudflare Access. The app doesn't need any of these.
 
-## nginx
+## Web server setup
 
-The dashboard and the newsletter endpoint have their own routes. Inside your blog `location ^~ /blog/ { ... }` block (adjust the paths to your install). Put these before any generic regex locations:
+OpenBlog has one entry point, `app/index.php`. It asks `includes/routes.php` what to show: `/` the home page, `/{slug}` a post, `/tag`, `/tag/{slug}`, `/rss`, `/search`, `/newsletter`, `/llms.txt`, `/sitemap.xml`, `/dashboard/` and `/dashboard/{script}` (with or without `.php`). Old URLs such as `/post.php?slug=x` are redirected. The blog's base path (nothing, or `/blog`) is taken from `site.blog_url` in `settings.json`, so the same code works at the domain root and in a subfolder.
 
-```nginx
-# Newsletter (subscribe, confirm, unsubscribe)
-location = /blog/newsletter {
-  limit_req zone=general burst=10 nodelay;
-  fastcgi_pass unix:/run/php/your-pool.sock;
-  include fastcgi_params;
-  fastcgi_param SCRIPT_FILENAME /path/to/blog/app/newsletter.php;
-}
-location = /blog/newsletter/ { return 301 /blog/newsletter$is_args$args; }
-location = /blog/newsletter.php { return 301 /blog/newsletter$is_args$args; }
+### Apache / LiteSpeed
 
-# Dashboard login page: its own, stricter limit
-location = /blog/dashboard/login {
-  limit_req zone=login burst=5 nodelay;
-  fastcgi_pass unix:/run/php/your-pool.sock;
-  include fastcgi_params;
-  fastcgi_param SCRIPT_FILENAME /path/to/blog/app/dashboard/login.php;
-}
+Nothing to do. `app/.htaccess` is included (it also blocks `includes/`, `scripts/` and config files). It needs `mod_rewrite` and `AllowOverride All` (or `FileInfo`); most shared hosts have both.
 
-location = /blog/dashboard { return 301 /blog/dashboard/; }
+### nginx
 
-location = /blog/dashboard/ {
-  limit_req zone=general burst=20 nodelay;
-  fastcgi_pass unix:/run/php/your-pool.sock;
-  include fastcgi_params;
-  fastcgi_param SCRIPT_FILENAME /path/to/blog/app/dashboard/index.php;
-}
-
-# All other dashboard scripts, with and without .php
-location ^~ /blog/dashboard/ {
-  limit_req zone=general burst=20 nodelay;
-
-  # The editor loads TinyMCE from cdnjs. add_header is not inherited when a block
-  # defines its own, so repeat your other security headers here too.
-  add_header X-Frame-Options "SAMEORIGIN" always;
-  add_header X-Content-Type-Options "nosniff" always;
-  add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-  add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-  add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; img-src 'self' data: https: blob:; font-src 'self' data: https://cdnjs.cloudflare.com; object-src 'none'; connect-src 'self'; worker-src 'self' blob:; frame-src 'self'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests;" always;
-
-  location ~ ^/blog/dashboard/(?<dscript>[a-zA-Z0-9_-]+)(\.php)?$ {
-    fastcgi_pass unix:/run/php/your-pool.sock;
-    include fastcgi_params;
-    fastcgi_param SCRIPT_FILENAME /path/to/blog/app/dashboard/$dscript.php;
-  }
-
-  return 404;   # anything else in the folder is not served
-}
-```
-
-Define the rate-limit zones once in the `http` context, for example:
+[`nginx.conf.example`](nginx.conf.example) is a complete, commented example for both a domain-root install and a subfolder install. The idea is short: static files (images, CSS, JS) are served directly, everything else goes to `index.php`:
 
 ```nginx
-limit_req_zone $binary_remote_addr zone=general:10m rate=30r/s;
-limit_req_zone $binary_remote_addr zone=login:10m rate=30r/m;
+location / {
+  include fastcgi_params;
+  fastcgi_pass unix:/run/php/php-fpm.sock;
+  fastcgi_param SCRIPT_FILENAME /path/to/openblog/app/index.php;
+  fastcgi_intercept_errors off;   # the blog shows its own 404 page
+}
+location ~* \.(css|js|jpg|jpeg|png|gif|ico|svg|webp|woff2?)$ {
+  try_files $uri =404;
+}
+location ^~ /includes/ { return 403; }
+location ~* \.(db|bak|sql|sqlite3?|log|env|json|md|ini|ya?ml|sh)$ { return 404; }
+location ~ /\.(?!well-known) { return 404; }
 ```
 
 Notes:
 
-- The exact (`=`) routes are needed because a generic `^/blog/([a-zA-Z0-9-]+)/?$` rule would otherwise send `/blog/newsletter` to the post page. The `^~` prefix on the dashboard keeps other regex locations (for example a `deny` rule for `.php`) from catching it.
+- There are no separate rules for the dashboard, the newsletter or posts any more. The only optional extra is a stricter rate limit for `/dashboard/login` (in the example file), and a wider Content-Security-Policy for the dashboard, because the editor loads TinyMCE from `cdnjs.cloudflare.com`.
+- For a subfolder, the example uses `location = /blog` plus `location ^~ /blog/` with a fixed `SCRIPT_FILENAME`. Don't use `try_files` there: with `alias`, it doesn't do what you'd expect. Don't add a "deny all `.php`" rule either: the router handles `/blog/dashboard/editor.php`.
+- Keep `fastcgi_intercept_errors off` for the blog. With `on`, nginx replaces the blog's own 404 and error pages with its own, which also hides real PHP errors (for example a failing confirm link looks like a plain 404).
+- `add_header` is not inherited by a location that defines its own `add_header`; repeat your security headers there.
 - If your site is behind Cloudflare, configure the `real_ip` module (`CF-Connecting-IP`) so the rate limits count visitors, not Cloudflare's servers. The login rate limit inside the app uses `CF-Connecting-IP` as well, so only let nginx accept web traffic from Cloudflare if your origin is reachable directly.
-- Add the slug `newsletter` (and `dashboard`) to the reserved slugs in `save_post.php`, so no post can take that URL.
-- Keep `includes/`, `data/`, `scripts/` and files such as `.env`, `*.db` and `*.json` blocked from the web.
+- Keep `includes/`, `scripts/`, `data/` and files such as `.env`, `*.db` and `*.json` blocked from the web. The router refuses them too, but the web server should as well.
+
+### Caddy
+
+```caddy
+example.com {
+  root * /path/to/openblog/app
+  @blocked path_regexp \.(json|bak|db|sqlite3?|sql|env|log|md|ini|ya?ml|sh)$
+  respond @blocked 404
+  respond /includes/* 403
+  php_fastcgi unix//run/php/php-fpm.sock {
+    try_files {path} /index.php
+  }
+  file_server
+}
+```
+
+### Local development
+
+```
+php -S localhost:8000 app/index.php
+```
+
+Set `site.blog_url` to `http://localhost:8000` in `settings.json`.
+
+### Reserved URLs
+
+These words can't be post slugs: see `reservedSlugs()` in `app/includes/routes.php` (`tag`, `rss`, `search`, `newsletter`, `dashboard`, `assets`, `uploads`, ...). `save_post.php` uses the same list, so adding a word there is enough.
 
 ## Settings
 
@@ -368,14 +365,13 @@ OpenBlog can email new posts to subscribers. Readers subscribe with their email 
 ### Setup
 
 1. Set up email as described in [step 6](#6-set-up-email) and fill in the `EMAIL_*` values in `.env`.
-2. **nginx.** Add the `/blog/newsletter` route from the [nginx](#nginx) section.
-3. **Cron** (every minute, as the user that owns the database):
+2. **Cron** (every minute, as the user that owns the database):
    ```
    * * * * * php /path/to/blog/app/scripts/send_queue.php >> /path/to/blog/data/queue.log 2>&1
    ```
    Without it the emails stay in the queue as "waiting". To send them at once, run the same command by hand.
-4. **Settings page, "Newsletter":** sender name, Reply-To address (a real mailbox: replies are the best signal for inbox delivery), the form texts, the delay, and a short greeting and closing for the emails.
-5. Put the form where you want it: `require __DIR__ . '/includes/subscribe_form.php';`
+3. **Settings page, "Newsletter":** sender name, Reply-To address (a real mailbox: replies are the best signal for inbox delivery), the form texts, the delay, and a short greeting and closing for the emails.
+4. Put the form where you want it: `require __DIR__ . '/includes/subscribe_form.php';`
 
 ### Good to know
 

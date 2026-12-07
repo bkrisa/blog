@@ -1,269 +1,197 @@
-# OpenBlog - example Nginx configuration
+# OpenBlog - example nginx configuration
 #
-# This file shows TWO installation styles. Use only ONE of them -
-# delete the other before using this as your real config.
+# OpenBlog uses a front controller: EVERY request that is not a real static
+# file (image, CSS, JS) is handled by app/index.php, which decides what to show
+# (home, post, tag, rss, newsletter, dashboard, 404 ...). So nginx needs no
+# per-page rules and no try_files tricks.
+#
+# This file shows TWO installation styles. Use only ONE of them and delete the
+# other.
+#   OPTION A - the blog lives at the domain root     (example.com/)
+#   OPTION B - the blog lives in a subfolder         (example.com/blog)
 #
 # Replace these placeholders throughout:
-#   your-domain.com          -> your actual domain
-#   /path/to/openblog/app    -> the ABSOLUTE path to the app/ subfolder
+#   example.com               -> your domain
+#   /path/to/openblog/app     -> the ABSOLUTE path of the app/ subfolder
 #                                (never point at the repository root!)
-#   php-fpm.sock             -> your PHP-FPM pool's socket path
+#   /run/php/php-fpm.sock     -> your PHP-FPM pool's socket
 #
-# See docs/tailscale-setup.md for the matching dashboard-only server
-# block (the "listen 80; server_name your-hostname.your-tailnet.ts.net"
-# block) - it's intentionally kept separate from this file.
+# Also set site.blog_url in app/settings.json to the exact public URL
+# (https://example.com or https://example.com/blog). OpenBlog takes its base
+# path from it.
 #
+# Apache / LiteSpeed users do not need any of this: app/.htaccess is included.
 
-# Rate limiting zone - shared by both installation options below.
-# This must live at the top level of nginx.conf (outside any server
-# block), typically inside the existing `http { ... }` block your
-# distro's nginx.conf already provides.
-#
-# 30 requests/second with a burst of 10 is a reasonable default for a
-# small personal blog - adjust `rate` upward if you expect real
-# traffic spikes (e.g. a post going viral).
+# ------------------------------------------------------------------
+# http { } context: rate limits and the Content-Security-Policy map.
+# Put these once at the top level of your nginx config.
+# ------------------------------------------------------------------
 
 limit_req_zone $binary_remote_addr zone=openblog_general:10m rate=30r/s;
+limit_req_zone $binary_remote_addr zone=openblog_login:10m   rate=30r/m;
+
+# The dashboard editor loads TinyMCE from cdnjs, so its pages need a slightly
+# wider policy than the public pages. Change the path prefix to /blog/dashboard/
+# for Option B. Adjust the default to the scripts you use (analytics etc.).
+map $request_uri $openblog_csp {
+  ~^/dashboard/ "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; img-src 'self' data: https: blob:; font-src 'self' data: https://cdnjs.cloudflare.com; object-src 'none'; connect-src 'self'; worker-src 'self' blob:; frame-src 'self'; base-uri 'self'; form-action 'self'";
+  default       "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: blob:; object-src 'none'; base-uri 'self'; form-action 'self'";
+}
+
 
 # ============================================================
-# OPTION A - Installed at your domain root (your-domain.com)
+# OPTION A - installed at the domain root (example.com)
 # ============================================================
 
 server {
   listen 80;
-  server_name your-domain.com;
+  server_name example.com;
   return 301 https://$host$request_uri;
 }
 
 server {
   listen 443 ssl;
-  server_name your-domain.com;
+  server_name example.com;
   root /path/to/openblog/app;
-  index index.php;
 
-  ssl_certificate     /etc/letsencrypt/live/your-domain.com/fullchain.pem;
-  ssl_certificate_key /etc/letsencrypt/live/your-domain.com/privkey.pem;
+  ssl_certificate     /etc/letsencrypt/live/example.com/fullchain.pem;
+  ssl_certificate_key /etc/letsencrypt/live/example.com/privkey.pem;
 
   charset utf-8;
   autoindex off;
+  client_max_body_size 8m;     # image uploads in the editor
 
-  error_page 500 502 503 504 /50x.html;
-
-  add_header X-Frame-Options "SAMEORIGIN" always;
-  add_header X-Content-Type-Options "nosniff" always;
-  add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-
-  # Pretty URLs for posts: /post-slug -> post.php?slug=post-slug
-  location ~ ^/([a-zA-Z0-9-]+)/?$ {
-    limit_req zone=openblog_general burst=10 nodelay;
-    fastcgi_pass unix:/run/php/php-fpm.sock;
-    fastcgi_index index.php;
+  # The login page: its own, stricter rate limit.
+  location = /dashboard/login {
+    limit_req zone=openblog_login burst=5 nodelay;
     include fastcgi_params;
-    fastcgi_param SCRIPT_FILENAME /path/to/openblog/app/post.php;
-    fastcgi_param QUERY_STRING slug=$1;
+    fastcgi_pass unix:/run/php/php-fpm.sock;
+    fastcgi_param SCRIPT_FILENAME /path/to/openblog/app/index.php;
+    fastcgi_intercept_errors off;
+    add_header Content-Security-Policy $openblog_csp always;
+    add_header X-Frame-Options "DENY" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "no-referrer" always;
   }
 
-  # Pretty URLs for tags: /tag/tag-slug -> tags.php?slug=tag-slug
-  location ~ ^/tag/([a-zA-Z0-9-]+)/?$ {
+  # Everything else: the front controller.
+  location / {
     limit_req zone=openblog_general burst=10 nodelay;
-    fastcgi_pass unix:/run/php/php-fpm.sock;
-    fastcgi_index index.php;
     include fastcgi_params;
-    fastcgi_param SCRIPT_FILENAME /path/to/openblog/app/tag/tag.php;
-    fastcgi_param QUERY_STRING slug=$1;
+    fastcgi_pass unix:/run/php/php-fpm.sock;
+    fastcgi_param SCRIPT_FILENAME /path/to/openblog/app/index.php;
+    fastcgi_intercept_errors off;     # the blog shows its own 404 page
+
+    # add_header is not inherited by a location that defines its own,
+    # so the security headers live here.
+    add_header Content-Security-Policy $openblog_csp always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
   }
 
-  location = /rss {
-    limit_req zone=openblog_general burst=10 nodelay;
-    fastcgi_pass unix:/run/php/php-fpm.sock;
-    fastcgi_index index.php;
-    include fastcgi_params;
-    fastcgi_param SCRIPT_FILENAME /path/to/openblog/app/rss.php;
-  }
+  # Internal code is never served (the router also refuses it).
+  location ^~ /includes/ { return 403; }
+  location ^~ /scripts/  { return 404; }
+  location ^~ /data/     { return 404; }
 
-  location = /llms.txt {
-    limit_req zone=openblog_general burst=10 nodelay;
-    fastcgi_pass unix:/run/php/php-fpm.sock;
-    fastcgi_index index.php;
-    include fastcgi_params;
-    fastcgi_param SCRIPT_FILENAME /path/to/openblog/app/llms.txt.php;
-  }
-
-  location = /sitemap.xml {
-    limit_req zone=openblog_general burst=10 nodelay;
-    fastcgi_pass unix:/run/php/php-fpm.sock;
-    fastcgi_index index.php;
-    include fastcgi_params;
-    fastcgi_param SCRIPT_FILENAME /path/to/openblog/app/sitemap.php;
-  }
-
-  # The dashboard is blocked here on the public domain
-  location ^~ /dashboard/ {
-    deny all;
+  # Config, database, backup and similar files.
+  location ~* \.(db|bak|old|sql|sqlite|sqlite3|log|env|git|htaccess|ini|conf|json|md|sh|yml|yaml)$ {
     return 404;
   }
 
-  location ^~ /includes/ {
-    deny all;
-    return 403;
-  }
-
-  location ~ \.(db|bak|old|sql|sqlite|sqlite3|log|env|git|htaccess|ini|conf|json|md|sh|yml|yaml)$ {
-    deny all;
-    return 404;
-  }
-
+  # Hidden files (except .well-known for Let's Encrypt).
   location ~ /\.(?!well-known) {
-    deny all;
-    access_log off;
-    log_not_found off;
+    return 404;
   }
 
-  # Generic PHP handling
-  location ~ \.php$ {
-    try_files $uri =404;
-    fastcgi_split_path_info ^(.+\.php)(/.+)$;
-    fastcgi_pass unix:/run/php/php-fpm.sock;
-    fastcgi_index index.php;
-    include fastcgi_params;
-    fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
-    fastcgi_param PATH_INFO $fastcgi_path_info;
-  }
-
+  # Real static files are served directly and cached.
   location ~* \.(css|js|jpg|jpeg|png|gif|ico|svg|webp|woff2?)$ {
-    expires 31536000s;
+    expires 1y;
     access_log off;
     add_header Cache-Control "public, no-transform, immutable" always;
     try_files $uri =404;
-  }
-
-  location / {
-    try_files $uri $uri/ /index.php?$args;
   }
 }
 
 
 # ============================================================
-# OPTION B - Installed in a subfolder (your-domain.com/blog),
-# alongside an existing, separately-managed main site
+# OPTION B - installed in a subfolder (example.com/blog)
 # ============================================================
 #
-# This assumes your main site's server block already exists elsewhere
-# and points its own `root` at your main site's files. Add the
-# following INSIDE that existing server block - do not create a
-# second server block for the same domain. The limit_req_zone
-# declaration above still applies here too (it's shared, top-level).
+# Add these locations INSIDE your existing server block for example.com. Do not
+# create a second server block for the same domain. In the CSP map above, change
+# ~^/dashboard/ to ~^/blog/dashboard/ .
+#
+# A few details matter here:
+#   * "location = /blog" is needed because the prefix below ends with a slash.
+#   * Use a fixed SCRIPT_FILENAME for the front controller; with `alias`,
+#     $document_root and try_files are unreliable.
+#   * Do not put a deny rule for .php in this block: the dashboard URLs
+#     (/blog/dashboard/editor.php) are handled by the router, not opened as files.
+#   * Exact (=) locations and the ^~ prefix win over regex locations of the
+#     rest of your server block, so your own rules cannot catch the blog.
 
-  location = /blog/ {
-    return 301 /blog;
-  }
-
+  # Blog home (no trailing slash).
   location = /blog {
     limit_req zone=openblog_general burst=10 nodelay;
+    include fastcgi_params;
     fastcgi_pass unix:/run/php/php-fpm.sock;
-    fastcgi_index index.php;
-    include fastcgi_params;
     fastcgi_param SCRIPT_FILENAME /path/to/openblog/app/index.php;
+    fastcgi_intercept_errors off;
   }
 
-  location = /blog/tag/ {
-    return 301 /blog/tag;
-  }
-
-  location = /blog/tag {
-    limit_req zone=bkrisa_general burst=10 nodelay;
-    fastcgi_pass unix:/run/php/bkrisa.sock;
-    fastcgi_index index.php;
+  # The login page: its own, stricter rate limit.
+  location = /blog/dashboard/login {
+    limit_req zone=openblog_login burst=5 nodelay;
     include fastcgi_params;
-    fastcgi_param SCRIPT_FILENAME /srv/www/bkrisa.com/blog/app/tag/index.php;
+    fastcgi_pass unix:/run/php/php-fpm.sock;
+    fastcgi_param SCRIPT_FILENAME /path/to/openblog/app/index.php;
+    fastcgi_intercept_errors off;
+    add_header Content-Security-Policy $openblog_csp always;
+    add_header X-Frame-Options "DENY" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "no-referrer" always;
   }
 
+  # Everything else under /blog/: the front controller.
   location ^~ /blog/ {
     alias /path/to/openblog/app/;
-    index index.php;
-    try_files $uri $uri/ /blog/index.php?$args;
+    limit_req zone=openblog_general burst=10 nodelay;
+    include fastcgi_params;
+    fastcgi_pass unix:/run/php/php-fpm.sock;
+    fastcgi_param SCRIPT_FILENAME /path/to/openblog/app/index.php;
+    fastcgi_intercept_errors off;     # the blog shows its own 404 page
 
-    location ~ ^/blog/tag/([a-zA-Z0-9-]+)/?$ {
-      limit_req zone=openblog_general burst=10 nodelay;
-      fastcgi_pass unix:/run/php/php-fpm.sock;
-      fastcgi_index index.php;
-      include fastcgi_params;
-      fastcgi_param SCRIPT_FILENAME /path/to/openblog/app/tags.php;
-      fastcgi_param QUERY_STRING slug=$1;
-    }
+    add_header Content-Security-Policy $openblog_csp always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
 
-    location ~ ^/blog/([a-zA-Z0-9-]+)/?$ {
-      limit_req zone=openblog_general burst=10 nodelay;
-      fastcgi_pass unix:/run/php/php-fpm.sock;
-      fastcgi_index index.php;
-      include fastcgi_params;
-      fastcgi_param SCRIPT_FILENAME /path/to/openblog/app/post.php;
-      fastcgi_param QUERY_STRING slug=$1;
-    }
+    location ^~ /blog/includes/ { return 403; }
+    location ^~ /blog/scripts/  { return 404; }
+    location ^~ /blog/data/     { return 404; }
 
-    location = /blog/rss {
-      limit_req zone=openblog_general burst=10 nodelay;
-      fastcgi_pass unix:/run/php/php-fpm.sock;
-      fastcgi_index index.php;
-      include fastcgi_params;
-      fastcgi_param SCRIPT_FILENAME /path/to/openblog/app/rss.php;
-    }
-
-    location = /blog/llms.txt {
-      limit_req zone=openblog_general burst=10 nodelay;
-      fastcgi_pass unix:/run/php/php-fpm.sock;
-      fastcgi_index index.php;
-      include fastcgi_params;
-      fastcgi_param SCRIPT_FILENAME /path/to/openblog/app/llms.txt.php;
-    }
-
-    location = /blog/sitemap.xml {
-      limit_req zone=openblog_general burst=10 nodelay;
-      fastcgi_pass unix:/run/php/php-fpm.sock;
-      fastcgi_index index.php;
-      include fastcgi_params;
-      fastcgi_param SCRIPT_FILENAME /path/to/openblog/app/sitemap.php;
-    }
-
-    location ~* \.(jpg|jpeg|png|gif|ico|svg|webp|woff2?)$ {
-      expires 31536000s;
-      access_log off;
-      add_header Cache-Control "public, no-transform, immutable" always;
-      try_files $uri =404;
-    }
-
-    location ~ ^/blog/(.+\.php)$ {
-      alias /path/to/openblog/app/$1;
-      fastcgi_split_path_info ^(.+\.php)(/.+)$;
-      fastcgi_pass unix:/run/php/php-fpm.sock;
-      fastcgi_index index.php;
-      include fastcgi_params;
-      fastcgi_param SCRIPT_FILENAME $request_filename;
-      fastcgi_param PATH_INFO $fastcgi_path_info;
-    }
-
-    location ^~ /blog/dashboard/ {
-      deny all;
-      return 404;
-    }
-
-    location ^~ /blog/includes/ {
-      deny all;
-      return 403;
-    }
-
-    location ~ \.(db|bak|old|sql|sqlite|sqlite3|log|env|git|htaccess|ini|conf|json|md|sh|yml|yaml)$ {
-      deny all;
+    location ~* \.(db|bak|old|sql|sqlite|sqlite3|log|env|git|htaccess|ini|conf|json|md|sh|yml|yaml)$ {
       return 404;
     }
 
     location ~ /\.(?!well-known) {
-      deny all;
+      return 404;
+    }
+
+    location ~* \.(css|js|jpg|jpeg|png|gif|ico|svg|webp|woff2?)$ {
+      expires 1y;
       access_log off;
-      log_not_found off;
+      add_header Cache-Control "public, no-transform, immutable" always;
+      try_files $uri =404;
     }
   }
 
 # ============================================================
-# End of Option B snippet
+# Behind Cloudflare? Configure the real_ip module
+# (set_real_ip_from <Cloudflare ranges>; real_ip_header CF-Connecting-IP;)
+# so the rate limits count visitors, not Cloudflare's servers.
 # ============================================================
