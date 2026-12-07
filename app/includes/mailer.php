@@ -1,19 +1,31 @@
 <?php
 /**
- * Minimal mailer for the newsletter (no dependencies).
+ * Minimal mailer for the login link and the newsletter (no dependencies).
  *
- * Driver "smtp" (default): Cloudflare Email Service over SMTP (implicit TLS, port 465).
- *   Username is the literal string "api_token", the password is a Cloudflare API token
- *   with the "Email Sending: Edit" permission. The sender domain must be onboarded there.
+ * Driver "smtp" (default): any SMTP server, with implicit TLS (port 465), STARTTLS (port 587)
+ *   or no encryption (only for a trusted local relay), and AUTH PLAIN / AUTH LOGIN.
+ *   Cloudflare Email Service is the preset: if you only set EMAIL_API_TOKEN (and EMAIL_FROM),
+ *   mail goes to smtp.mx.cloudflare.net:465 with the user "api_token".
  * Driver "log": writes the raw messages to a file instead of sending (local development).
  *
  * Settings come from the .env file:
- *   EMAIL_SMTP_HOST, EMAIL_SMTP_PORT, EMAIL_API_TOKEN, EMAIL_FROM
+ *   EMAIL_FROM                 sender address (required)
+ *   EMAIL_SMTP_HOST            default: smtp.mx.cloudflare.net
+ *   EMAIL_SMTP_PORT            default: 465
+ *   EMAIL_SMTP_SECURE          ssl | tls | none. Default: ssl for port 465, tls (STARTTLS) otherwise.
+ *   EMAIL_SMTP_USER            default: "api_token" for Cloudflare, otherwise empty (no login)
+ *   EMAIL_SMTP_PASSWORD        password of the SMTP account (Cloudflare: EMAIL_API_TOKEN also works)
+ *   EMAIL_API_TOKEN            Cloudflare API token ("Email Sending: Edit"), same as EMAIL_SMTP_PASSWORD
  *   optional: EMAIL_DRIVER (smtp|log), EMAIL_LOG_PATH, EMAIL_SMTP_VERIFY_PEER (0 only for tests)
+ *
+ * Examples:
+ *   Brevo      EMAIL_SMTP_HOST=smtp-relay.brevo.com  EMAIL_SMTP_PORT=587  EMAIL_SMTP_USER=login  EMAIL_SMTP_PASSWORD=key
+ *   Gmail      EMAIL_SMTP_HOST=smtp.gmail.com        EMAIL_SMTP_PORT=587  EMAIL_SMTP_USER=you@gmail.com  EMAIL_SMTP_PASSWORD=app-password
+ *   Your host  EMAIL_SMTP_HOST=mail.example.com      EMAIL_SMTP_PORT=587  EMAIL_SMTP_USER=you@example.com  EMAIL_SMTP_PASSWORD=...
  */
 
 class MailException extends Exception {
-  /** SMTP reply code (0 = connection/protocol problem) */
+  /** SMTP reply code (0 = connection/protocol/login problem) */
   public int $smtpCode;
 
   public function __construct(string $message, int $smtpCode = 0) {
@@ -118,7 +130,13 @@ function mailBuildMessage(array $msg): string {
   return implode("\r\n", $h) . "\r\n\r\n" . $body;
 }
 
-/** Tiny SMTP client with one reusable connection (a batch of mails shares one login). */
+/**
+ * Tiny SMTP client with one reusable connection (a batch of mails shares one login).
+ *
+ * $secure: "ssl"  = TLS from the first byte (port 465)
+ *          "tls"  = plain connect, then STARTTLS (port 587); refuses to continue without it
+ *          "none" = no encryption at all (a trusted local relay only)
+ */
 class SmtpConnection {
   private $socket = null;
   private string $host;
@@ -126,13 +144,18 @@ class SmtpConnection {
   private string $username;
   private string $password;
   private bool $verifyPeer;
+  private string $secure;
 
-  public function __construct(string $host, int $port, string $username, string $password, bool $verifyPeer = true) {
+  public function __construct(string $host, int $port, string $username, string $password, bool $verifyPeer = true, string $secure = 'ssl') {
+    if (!in_array($secure, ['ssl', 'tls', 'none'], true)) {
+      throw new MailException('EMAIL_SMTP_SECURE must be ssl, tls or none.');
+    }
     $this->host = $host;
     $this->port = $port;
     $this->username = $username;
     $this->password = $password;
     $this->verifyPeer = $verifyPeer;
+    $this->secure = $secure;
   }
 
   public function __destruct() {
@@ -140,6 +163,16 @@ class SmtpConnection {
   }
 
   private function connect(): void {
+    try {
+      $this->open();
+    } catch (MailException $e) {
+      // never keep a half-open session: the next send must start from scratch
+      $this->close();
+      throw $e;
+    }
+  }
+
+  private function open(): void {
     $context = stream_context_create(['ssl' => [
       'verify_peer' => $this->verifyPeer,
       'verify_peer_name' => $this->verifyPeer,
@@ -147,18 +180,72 @@ class SmtpConnection {
     ]]);
     $errno = 0;
     $errstr = '';
+    $scheme = $this->secure === 'ssl' ? 'ssl' : 'tcp';
     $socket = @stream_socket_client(
-      'ssl://' . $this->host . ':' . $this->port, $errno, $errstr, 15, STREAM_CLIENT_CONNECT, $context
+      $scheme . '://' . $this->host . ':' . $this->port, $errno, $errstr, 15, STREAM_CLIENT_CONNECT, $context
     );
     if (!$socket) {
-      throw new MailException('SMTP connection failed: ' . $errstr);
+      throw new MailException('SMTP connection failed (' . $this->host . ':' . $this->port . '): ' . $errstr);
     }
     stream_set_timeout($socket, 30);
     $this->socket = $socket;
 
-    $this->expect([220]);
-    $this->command('EHLO ' . (gethostname() ?: 'localhost'), [250]);
-    $this->command('AUTH PLAIN ' . base64_encode("\0" . $this->username . "\0" . $this->password), [235]);
+    try {
+      $this->expect([220]);
+      $caps = $this->ehlo();
+
+      if ($this->secure === 'tls') {
+        if (!isset($caps['STARTTLS'])) {
+          throw new MailException('The SMTP server does not offer STARTTLS. Use EMAIL_SMTP_SECURE=ssl (port 465) or another port.');
+        }
+        $this->command('STARTTLS', [220]);
+        if (!@stream_socket_enable_crypto($this->socket, true, STREAM_CRYPTO_METHOD_TLS_CLIENT)) {
+          throw new MailException('SMTP: the TLS handshake failed (certificate problem?).');
+        }
+        // capabilities (AUTH in particular) may differ once the channel is encrypted
+        $caps = $this->ehlo();
+      }
+
+      if ($this->username !== '' || $this->password !== '') {
+        $this->authenticate($caps);
+      }
+    } catch (MailException $e) {
+      // setup problems (TLS, login) are not the message's fault: report them as temporary (code 0),
+      // so queued mails are retried instead of being marked as failed for good
+      throw new MailException($e->getMessage(), 0);
+    }
+  }
+
+  /** Send EHLO and return the capabilities: NAME => parameters (upper-case name). */
+  private function ehlo(): array {
+    $lines = $this->command('EHLO ' . (gethostname() ?: 'localhost'), [250]);
+    $caps = [];
+    foreach (array_slice($lines, 1) as $line) {
+      $text = trim(substr($line, 4));
+      if ($text === '') {
+        continue;
+      }
+      $parts = explode(' ', $text, 2);
+      $caps[strtoupper($parts[0])] = $parts[1] ?? '';
+    }
+    return $caps;
+  }
+
+  private function authenticate(array $caps): void {
+    $methods = isset($caps['AUTH']) ? preg_split('/\s+/', strtoupper($caps['AUTH'])) : [];
+
+    // Servers that do not announce AUTH at all get PLAIN, as before.
+    if (!$methods || in_array('PLAIN', $methods, true)) {
+      $this->command('AUTH PLAIN ' . base64_encode("\0" . $this->username . "\0" . $this->password), [235]);
+      return;
+    }
+    if (in_array('LOGIN', $methods, true)) {
+      $this->command('AUTH LOGIN', [334]);
+      $this->command(base64_encode($this->username), [334]);
+      $this->command(base64_encode($this->password), [235]);
+      return;
+    }
+    throw new MailException('The SMTP server accepts none of the supported login methods (PLAIN, LOGIN): ' . ($caps['AUTH'] ?? ''));
   }
 
   /** Read one (possibly multi-line) reply and check its code. */
@@ -225,6 +312,41 @@ class SmtpConnection {
 }
 
 /**
+ * SMTP settings from the environment, with the Cloudflare preset as default.
+ * Returns: host, port, secure (ssl|tls|none), username, password.
+ */
+function smtpSettings(): array {
+  $host = mailEnv('EMAIL_SMTP_HOST', 'smtp.mx.cloudflare.net');
+  $port = (int)mailEnv('EMAIL_SMTP_PORT', '465');
+  if ($port < 1 || $port > 65535) {
+    throw new MailException('EMAIL_SMTP_PORT is not a valid port.');
+  }
+
+  $secure = strtolower(trim(mailEnv('EMAIL_SMTP_SECURE')));
+  $aliases = ['smtps' => 'ssl', 'starttls' => 'tls', 'false' => 'none', '0' => 'none', 'off' => 'none'];
+  $secure = $aliases[$secure] ?? $secure;
+  if ($secure === '') {
+    $secure = $port === 465 ? 'ssl' : 'tls';
+  }
+  if (!in_array($secure, ['ssl', 'tls', 'none'], true)) {
+    throw new MailException('EMAIL_SMTP_SECURE must be ssl, tls or none.');
+  }
+
+  $isCloudflare = (bool)preg_match('/(^|\.)cloudflare\.net$/i', $host);
+  $username = mailEnv('EMAIL_SMTP_USER', $isCloudflare ? 'api_token' : '');
+  $password = mailEnv('EMAIL_SMTP_PASSWORD', mailEnv('EMAIL_API_TOKEN'));
+
+  if ($isCloudflare && $password === '') {
+    throw new MailException('EMAIL_API_TOKEN is missing in .env');
+  }
+  if ($username !== '' && $password === '') {
+    throw new MailException('EMAIL_SMTP_PASSWORD is missing in .env');
+  }
+
+  return ['host' => $host, 'port' => $port, 'secure' => $secure, 'username' => $username, 'password' => $password];
+}
+
+/**
  * Send one message. Throws MailException (check ->isPermanent()).
  * The connection is reused between calls in the same PHP process.
  */
@@ -249,13 +371,11 @@ function sendMail(array $msg): void {
 
   static $connection = null;
   if ($connection === null) {
-    $host = mailEnv('EMAIL_SMTP_HOST', 'smtp.mx.cloudflare.net');
-    $port = (int)mailEnv('EMAIL_SMTP_PORT', '465');
-    $token = mailEnv('EMAIL_API_TOKEN');
-    if ($token === '') {
-      throw new MailException('EMAIL_API_TOKEN is missing in .env');
-    }
-    $connection = new SmtpConnection($host, $port, 'api_token', $token, mailEnv('EMAIL_SMTP_VERIFY_PEER', '1') !== '0');
+    $s = smtpSettings();
+    $connection = new SmtpConnection(
+      $s['host'], $s['port'], $s['username'], $s['password'],
+      mailEnv('EMAIL_SMTP_VERIFY_PEER', '1') !== '0', $s['secure']
+    );
   }
 
   $connection->send($from, mailAddress($msg['to']), $raw);

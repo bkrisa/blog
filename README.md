@@ -11,7 +11,7 @@ No user accounts, no password database to secure. You publish through a small da
 - Posts with title, content (WYSIWYG editor with image upload), tags, and a custom URL slug
 - Tags with a many-to-many relationship to posts
 - Passwordless dashboard login: a one-time link by email, a 30-day session
-- Newsletter: double opt-in subscribers, full posts by email, queue with retries, sent through Cloudflare Email Service
+- Newsletter: double opt-in subscribers, full posts by email, queue with retries, sent through any SMTP server
 - Settings page in the dashboard - edit your site name, design, navigation, newsletter texts and more in the browser, no SSH needed
 - Automatic excerpt generation for previews and meta descriptions
 - Automatic Open Graph / Twitter Card image (first image in the post, falling back to your site logo)
@@ -28,7 +28,7 @@ No user accounts, no password database to secure. You publish through a small da
 - PHP 8.1+
 - PHP extensions: `pdo_sqlite`, `mbstring`, `gd` (optional, enables automatic WebP conversion)
 - A web server with PHP: Apache or LiteSpeed (works out of the box with the included `.htaccess`), nginx or Caddy (a few lines of config, see [Web server setup](#web-server-setup))
-- A [Cloudflare](https://www.cloudflare.com) account with your domain's DNS on it, for the login and newsletter emails ([Email Service](https://developers.cloudflare.com/email-service/)). Without it you can still log in with the command-line link (see [Emergency login](#emergency-login)), but the newsletter won't work.
+- An SMTP account for the login and newsletter emails: your web host's mail server or any email provider ([Cloudflare Email Service](https://developers.cloudflare.com/email-service/) is a ready-made option). Without it you can still log in with the command-line link (see [Emergency login](#emergency-login)), but the newsletter won't work.
 
 ## Installation
 
@@ -81,20 +81,26 @@ DB_PATH=/opt/openblog/data/database.db
 # who may log in to the dashboard (comma separated)
 ADMIN_EMAILS=you@example.com
 
-# email (Cloudflare Email Service), used for the login link and the newsletter
-EMAIL_SMTP_HOST=smtp.mx.cloudflare.net
-EMAIL_SMTP_PORT=465
+# email, used for the login link and the newsletter (Cloudflare Email Service shown here)
 EMAIL_API_TOKEN=your-api-token
 EMAIL_FROM=no-reply@e.example.com
+
+# any other SMTP server instead of Cloudflare (see step 6):
+# EMAIL_SMTP_HOST=smtp.example.com
+# EMAIL_SMTP_PORT=587
+# EMAIL_SMTP_USER=you@example.com
+# EMAIL_SMTP_PASSWORD=your-password
 ```
 
 | Variable | Description |
 |---|---|
 | `DB_PATH` | Path of the SQLite file. The `data/` folder is created automatically on first run. |
 | `ADMIN_EMAILS` | Addresses that can log in to the dashboard. Nobody else can ever get a link. Removing an address logs it out immediately. |
-| `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT` | Cloudflare's SMTP endpoint (implicit TLS, port 465). |
-| `EMAIL_API_TOKEN` | Cloudflare API token with the "Email Sending: Edit" permission. |
-| `EMAIL_FROM` | Sender address on your onboarded sending domain. |
+| `EMAIL_FROM` | Sender address (for Cloudflare: on your onboarded sending domain). |
+| `EMAIL_API_TOKEN` | Cloudflare preset: API token with the "Email Sending: Edit" permission. With only this and `EMAIL_FROM` set, mail goes through Cloudflare. |
+| `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT` | Any SMTP server. Default: `smtp.mx.cloudflare.net`, `465`. |
+| `EMAIL_SMTP_SECURE` | `ssl` (TLS from the start, port 465), `tls` (STARTTLS, port 587) or `none` (a trusted local relay only). Default: `ssl` for port 465, otherwise `tls`. |
+| `EMAIL_SMTP_USER`, `EMAIL_SMTP_PASSWORD` | Login of your SMTP account (PLAIN and LOGIN are supported). For Cloudflare the user is `api_token` automatically. |
 | `EMAIL_DRIVER` | Optional. `log` writes emails to `EMAIL_LOG_PATH` instead of sending them (local development). |
 | `ADMIN_LOGIN_URL` | Optional. Full URL of the login page. Default: `site.blog_url` + `/dashboard/login`. |
 | `ADMIN_COOKIE_PATH` | Optional. Path the login cookie is limited to. Default: the path of `site.blog_url` (for example `/blog/`). |
@@ -128,8 +134,16 @@ This creates the SQLite file and the `posts`, `tags`, and `post_tags` tables. Th
 
 ### 6. Set up email
 
-1. **Cloudflare.** Your domain's DNS must be on Cloudflare. In the Cloudflare dashboard, onboard a sending domain for Email Service. A subdomain (for example `e.example.com`) keeps the reputation of your main domain safe. Cloudflare adds the SPF, DKIM and DMARC records.
-2. **API token.** Create an API token with the "Email Sending: Edit" permission and put it in `.env` (step 3).
+OpenBlog sends the login link and the newsletter through SMTP, so any email provider works.
+
+**Your own SMTP account** (your web host's mail server, Gmail with an app password, Brevo, Mailgun, Amazon SES, ...): put the server, port, user and password from your provider in `.env` (step 3). Port 587 uses STARTTLS, port 465 uses TLS from the start.
+
+**Cloudflare Email Service** (an option if your domain's DNS is on Cloudflare):
+
+1. In the Cloudflare dashboard, onboard a sending domain for Email Service. A subdomain (for example `e.example.com`) keeps the reputation of your main domain safe. Cloudflare adds the SPF, DKIM and DMARC records.
+2. Create an API token with the "Email Sending: Edit" permission and put it in `.env` as `EMAIL_API_TOKEN`.
+
+Whatever you use, the sender domain should have SPF and DKIM set up at your provider. Without them, mail lands in spam.
 
 ### 7. Log in to the dashboard
 
@@ -350,7 +364,7 @@ The SQLite file and its `data/` folder must be writable for the PHP-FPM user too
 
 ## Newsletter
 
-OpenBlog can email new posts to subscribers. Readers subscribe with their email address, confirm it (double opt-in), and get the full post by email when you publish it. Sending goes through [Cloudflare Email Service](https://developers.cloudflare.com/email-service/), so there is nothing else to install.
+OpenBlog can email new posts to subscribers. Readers subscribe with their email address, confirm it (double opt-in), and get the full post by email when you publish it. Sending goes through the SMTP server you configured, so there is nothing else to install.
 
 ### How it works
 
@@ -376,7 +390,7 @@ OpenBlog can email new posts to subscribers. Readers subscribe with their email 
 ### Good to know
 
 - Readers' email addresses are personal data. You are the controller: link a short privacy notice near the form, and delete a subscriber from the dashboard when asked.
-- Sending limits and prices are Cloudflare's. A new account starts with a conservative daily limit; the queue simply continues the next day.
+- Sending limits and prices are your email provider's. A new account starts with a conservative daily limit; the queue simply continues the next day.
 - Bounced addresses are switched off automatically, and one person can only request a few confirmation emails per hour.
 - New senders often land in Gmail's Promotions tab at first. Move a message to Primary once, reply to it, and set a real `Reply-To`: these are the strongest signals. A short, personal greeting and few links help too.
 
