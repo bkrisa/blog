@@ -32,6 +32,18 @@ No user accounts, no password database to secure. You publish through a small da
 
 ## Installation
 
+### The quick way: the web installer
+
+Put the code on your server and point your web server's document root at the `app/` folder (see step 2 below). Then open your blog's address in a browser. While there is no `config.php` and no `.env` next to `app/`, OpenBlog shows an installer:
+
+1. **Checks:** PHP and its extensions, write access, whether pretty URLs work, and whether the web server shows only `app/` (never your config or database).
+2. **Your blog:** name, address, your name, and the email address that may log in.
+3. **Email (optional):** an SMTP account or Cloudflare, with a test email. You can skip it and add it later.
+
+The installer creates the database (`data/`) and `config.php` **next to** `app/`, outside the web root, writes `app/settings.json`, logs you in and shows your [recovery key](#recovery-key) once. After that `/install` is a 404. Finish the installation right away: until it is done, whoever opens the page first can set up the blog.
+
+The steps below do the same by hand, which is also how an existing install keeps working.
+
 ### 1. Clone the repository
 
 Clone it anywhere on your server - it does **not** need to live inside your existing web root:
@@ -72,7 +84,7 @@ Every page request is handled by `app/index.php` (a front controller), so the we
 
 ### 3. Create your `.env` file
 
-Copy `.env.example` to `.env` in the repository root and fill it in:
+The installer writes a `config.php` for you; you can also write settings by hand in a `.env` file (same names, `KEY=value` lines). Both live in the repository root, next to `app/`, and values in `.env` win over `config.php`. Copy `.env.example` to `.env` and fill it in:
 
 ```
 # database

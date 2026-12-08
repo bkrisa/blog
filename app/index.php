@@ -4,7 +4,21 @@
  * The web server only has to send requests for files that don't exist to this script.
  */
 
+// OpenBlog needs PHP 8.1+. Say so plainly instead of failing with a syntax error.
+if (PHP_VERSION_ID < 80100) {
+  http_response_code(500);
+  echo 'OpenBlog needs PHP 8.1 or newer. This server runs PHP ' . PHP_VERSION . '.';
+  exit;
+}
+
 require_once __DIR__ . '/includes/config.php';
+
+// Nothing is set up yet (no config.php and no .env next to app/): run the web installer
+if (!openblogInstalled()) {
+  require __DIR__ . '/install/installer.php';
+  exit;
+}
+
 require_once __DIR__ . '/includes/settings.php';
 require_once __DIR__ . '/includes/functions.php';
 require_once __DIR__ . '/includes/routes.php';

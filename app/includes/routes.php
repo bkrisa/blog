@@ -9,7 +9,7 @@
 
 /** Slugs that belong to the blog itself: a post can't use them (used by save_post.php too). */
 function reservedSlugs(): array {
-  return ['tag', 'rss', 'search', 'newsletter', 'dashboard', 'assets', 'uploads', 'includes', 'scripts', 'index', 'home', '404'];
+  return ['tag', 'rss', 'search', 'newsletter', 'dashboard', 'assets', 'uploads', 'includes', 'scripts', 'index', 'home', '404', 'install'];
 }
 
 /** Path where the blog lives, without trailing slash: '' (domain root) or '/blog'. */
