@@ -47,8 +47,8 @@ The repository looks like this:
 ├── app/              <- this is the ONLY folder your web server should ever see
 │   ├── assets/
 │   ├── dashboard/    <- login.php, logout.php, editor.php, settings.php, subscribers.php, ...
-│   ├── includes/     <- routes.php (URL routing), admin_auth.php (login), mailer.php, newsletter*.php, ...
-│   ├── scripts/      <- send_queue.php (cron), login_link.php (emergency login)
+│   ├── includes/     <- routes.php (URL routing), admin_auth.php (login), recovery_key.php, mailer.php, newsletter*.php, ...
+│   ├── scripts/      <- send_queue.php (cron), login_link.php and recovery_key.php (emergency login)
 │   ├── tag/
 │   ├── .htaccess     <- routing for Apache / LiteSpeed
 │   ├── index.php     <- front controller: every page request starts here
@@ -183,6 +183,16 @@ There is no password. The dashboard (`app/dashboard/`) is protected by an emaile
   </form>
   ```
 
+### Recovery key
+
+A recovery key lets you in when email doesn't work: no SMTP set up yet, your provider is down, or you lost the mailbox.
+
+- It is a long random key (32 characters, in groups of four). On the login page click **Use a recovery key** and type it.
+- A key works **once**. Logging in with it shows a new key right away, so there is always a next one. Store it in a password manager.
+- Make or replace a key in the dashboard (`dashboard/recovery`) or on the server: `php /opt/openblog/app/scripts/recovery_key.php`. A new key replaces the old one.
+- Only a hash of the key is stored. Wrong guesses are limited to 5 per visitor and hour, and the key is far too long to guess. A key stops working when its address is removed from `ADMIN_EMAILS`.
+- Whoever has the key has the dashboard, so treat it like a password.
+
 ### Emergency login
 
 If email isn't set up yet (first install) or isn't working, run this on the server. It prints a one-time link (15 minutes) and needs no email:
@@ -192,7 +202,7 @@ php /opt/openblog/app/scripts/login_link.php            # first address in ADMIN
 php /opt/openblog/app/scripts/login_link.php me@example.com
 ```
 
-Anybody who can run it already has shell access to your server, so it doesn't weaken anything. With `EMAIL_DRIVER=log` (local development) the emailed link is written to the file set in `EMAIL_LOG_PATH`.
+Anybody who can run it already has shell access to your server, so it doesn't weaken anything. On a host without shell access, use a [recovery key](#recovery-key) instead. With `EMAIL_DRIVER=log` (local development) the emailed link is written to the file set in `EMAIL_LOG_PATH`.
 
 ### Protecting your own dashboard scripts
 

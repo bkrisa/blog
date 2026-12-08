@@ -1,9 +1,10 @@
 <?php
-// Dashboard login: ask for a link (POST email), open the emailed link (GET ?token=) and confirm with a button (POST token)
+// Dashboard login: ask for a link (POST email), open the emailed link (GET ?token=) and confirm with a button (POST token).
 require_once __DIR__ . '/../includes/config.php';
 require_once __DIR__ . '/../includes/database.php';
 require_once __DIR__ . '/../includes/same_origin.php';
 require_once __DIR__ . '/../includes/admin_auth.php';
+require_once __DIR__ . '/../includes/recovery_key.php';
 
 header('Cache-Control: no-store');
 header('X-Robots-Tag: noindex, nofollow');
@@ -11,7 +12,8 @@ header('Referrer-Policy: no-referrer');
 header('X-Frame-Options: DENY');
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
-$state = 'form';           // form | sent | ratelimit | confirm | invalid | error
+$state = 'form';           // form | sent | ratelimit | confirm | invalid | error | recover | badkey | newkey
+$newKey = '';
 $tokenEmail = '';
 $token = '';
 $sendTo = '';
@@ -35,6 +37,22 @@ try {
         header('Location: ' . adminHomePath(), true, 303);
         exit;
       }
+    } elseif ($action === 'recover') {
+      // recovery key (no email needed): works once, and a fresh key is shown right away
+      $state = 'recover';
+      if (adminRateLimited($db, 'rec', adminIpHash(), ADMIN_RECOVERY_IP_LIMIT)) {
+        $state = 'ratelimit';
+      } else {
+        $email = adminRecoveryConsume($db, (string)($_POST['recovery_key'] ?? ''));
+        if ($email === null) {
+          http_response_code(400);
+          $state = 'badkey';
+        } else {
+          adminStartSession($db, $email);
+          $newKey = adminRecoveryGenerate($db, $email);
+          $state = 'newkey';
+        }
+      }
     } else {
       // ask for a link: the answer is the same for every address
       $email = strtolower(trim((string)($_POST['email'] ?? '')));
@@ -57,6 +75,8 @@ try {
       http_response_code(400);
       $state = 'invalid';
     }
+  } elseif (isset($_GET['recover'])) {
+    $state = 'recover';
   } elseif (adminCurrentSession()) {
     header('Location: ' . adminHomePath(), true, 302);
     exit;
@@ -75,6 +95,7 @@ $messages = [
   'ratelimit' => ['Too many tries', 'Please try again in a while.'],
   'invalid'   => ['This link does not work', 'It may have expired or been used already. Ask for a new one below.'],
   'error'     => ['Something went wrong', 'Please try again later.'],
+  'badkey'    => ['This recovery key does not work', 'Check it and try again. A key works only once.'],
 ];
 ?>
 <!DOCTYPE html>
@@ -96,6 +117,8 @@ $messages = [
     input[type=email] { width:100%; padding:.7rem .8rem; border:1px solid var(--line); border-radius:6px; background:transparent; color:inherit; font:inherit; margin-bottom:.8rem; }
     button { width:100%; padding:.7rem 1rem; border:0; border-radius:6px; background:var(--btn); color:var(--btn-fg); font:inherit; cursor:pointer; }
     .box { padding:.8rem 1rem; border:1px solid var(--line); border-radius:6px; margin-bottom:1.5rem; }
+    .key { font:1.05rem/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; padding:.8rem 1rem; border:1px solid var(--line); border-radius:6px; word-break:break-all; user-select:all; margin-bottom:1rem; }
+    a { color:inherit; }
   </style>
 </head>
 <body>
@@ -108,6 +131,29 @@ $messages = [
       <input type="hidden" name="token" value="<?php echo $h($token); ?>">
       <button type="submit">Log in</button>
     </form>
+  <?php elseif ($state === 'newkey'): ?>
+    <h1>You are logged in</h1>
+    <p>Your new recovery key. <strong>It is shown only now.</strong> Store it in a password manager. The key you just used no longer works.</p>
+    <div class="key"><?php echo $h($newKey); ?></div>
+    <form method="GET" action="<?php echo $h(adminHomePath()); ?>">
+      <button type="submit">Continue to the dashboard</button>
+    </form>
+  <?php elseif ($state === 'recover' || $state === 'badkey'): ?>
+    <?php if (isset($messages[$state])): ?>
+      <div class="box">
+        <strong><?php echo $h($messages[$state][0]); ?></strong><br>
+        <?php echo $h($messages[$state][1]); ?>
+      </div>
+    <?php endif; ?>
+    <h1>Recovery key</h1>
+    <p class="muted">Use this when you can't get the email. A key works once.</p>
+    <form method="POST" action="<?php echo $h(adminLoginPath()); ?>">
+      <input type="hidden" name="action" value="recover">
+      <input type="text" name="recovery_key" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" required autofocus
+             style="width:100%;padding:.7rem .8rem;border:1px solid var(--line);border-radius:6px;background:transparent;color:inherit;font:inherit;margin-bottom:.8rem;">
+      <button type="submit">Log in</button>
+    </form>
+    <p class="muted" style="margin-top:1rem"><a href="<?php echo $h(adminLoginPath()); ?>">Back to the email login</a></p>
   <?php else: ?>
     <?php if (isset($messages[$state])): ?>
       <div class="box">
@@ -122,6 +168,7 @@ $messages = [
         <input type="email" name="email" placeholder="Your email address" autocomplete="email" required autofocus>
         <button type="submit">Email me a login link</button>
       </form>
+      <p class="muted" style="margin-top:1rem"><a href="<?php echo $h(adminLoginPath()); ?>?recover=1">Use a recovery key</a></p>
     <?php endif; ?>
   <?php endif; ?>
 </main>
