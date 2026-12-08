@@ -8,6 +8,10 @@ require_once __DIR__ . '/includes/config.php';
 require_once __DIR__ . '/includes/settings.php';
 require_once __DIR__ . '/includes/functions.php';
 require_once __DIR__ . '/includes/routes.php';
+require_once __DIR__ . '/includes/pseudo_cron.php';
+
+// Sends due newsletter emails after the page has been delivered (see includes/pseudo_cron.php)
+register_shutdown_function('newsletterPseudoCron');
 
 // PHP's built-in server (local development): deliver real static files itself
 if (PHP_SAPI === 'cli-server') {

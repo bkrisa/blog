@@ -101,6 +101,7 @@ EMAIL_FROM=no-reply@e.example.com
 | `EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT` | Any SMTP server. Default: `smtp.mx.cloudflare.net`, `465`. |
 | `EMAIL_SMTP_SECURE` | `ssl` (TLS from the start, port 465), `tls` (STARTTLS, port 587) or `none` (a trusted local relay only). Default: `ssl` for port 465, otherwise `tls`. |
 | `EMAIL_SMTP_USER`, `EMAIL_SMTP_PASSWORD` | Login of your SMTP account (PLAIN and LOGIN are supported). For Cloudflare the user is `api_token` automatically. |
+| `EMAIL_PSEUDO_CRON` | Optional. `0` switches off the built-in sending of the newsletter queue on page visits (use it when you run `scripts/send_queue.php` from cron). Default: on. |
 | `EMAIL_DRIVER` | Optional. `log` writes emails to `EMAIL_LOG_PATH` instead of sending them (local development). |
 | `ADMIN_LOGIN_URL` | Optional. Full URL of the login page. Default: `site.blog_url` + `/dashboard/login`. |
 | `ADMIN_COOKIE_PATH` | Optional. Path the login cookie is limited to. Default: the path of `site.blog_url` (for example `/blog/`). |
@@ -371,7 +372,7 @@ OpenBlog can email new posts to subscribers. Readers subscribe with their email 
 - A small form (`includes/subscribe_form.php`) collects the address and shows a thank-you message in place, without leaving the page.
 - A confirmation email follows. Nobody is subscribed before clicking the button in it. The click confirms right away and shows a "You're on the list." page.
 - When you publish a post, tick the envelope icon in the editor to email it to your subscribers. Nothing is sent unless you tick it, drafts are never sent, and editing a post later does not send it again.
-- Emails are queued and sent by a cron job (`scripts/send_queue.php`) in small batches, with a few minutes of delay so you can still fix a typo. Temporary errors are retried, permanent ones are marked as failed.
+- Emails are queued and sent in small batches, with a few minutes of delay so you can still fix a typo. The blog sends them by itself while people visit it, or from a cron job (`scripts/send_queue.php`) if you prefer. Temporary errors are retried, permanent ones are marked as failed.
 - The email is the full post (images and links included) in a minimal layout, with a short greeting before and after it that you write on the Settings page.
 - Every email has an unsubscribe link and the `List-Unsubscribe` headers (Gmail and Yahoo show their own "Unsubscribe" button).
 - The dashboard page `dashboard/subscribers.php` lists subscribers, lets you delete them, export a CSV, retry failed emails, and shows what was sent. The editor and the Settings page have a **test email** button to see how an email looks in your inbox.
@@ -379,11 +380,11 @@ OpenBlog can email new posts to subscribers. Readers subscribe with their email 
 ### Setup
 
 1. Set up email as described in [step 6](#6-set-up-email) and fill in the `EMAIL_*` values in `.env`.
-2. **Cron** (every minute, as the user that owns the database):
+2. **Sending the queue.** Nothing to set up: the blog sends the queued emails by itself, a small batch at a time, while people visit it (like WordPress's own scheduler). If you want it to send even when nobody visits, or you send a lot, add a real cron job (every minute, as the user that owns the database) and switch the built-in one off with `EMAIL_PSEUDO_CRON=0` in `.env`:
    ```
    * * * * * php /path/to/blog/app/scripts/send_queue.php >> /path/to/blog/data/queue.log 2>&1
    ```
-   Without it the emails stay in the queue as "waiting". To send them at once, run the same command by hand.
+   To send the queue at once, run the same command by hand.
 3. **Settings page, "Newsletter":** sender name, Reply-To address (a real mailbox: replies are the best signal for inbox delivery), the form texts, the delay, and a short greeting and closing for the emails.
 4. Put the form where you want it: `require __DIR__ . '/includes/subscribe_form.php';`
 
